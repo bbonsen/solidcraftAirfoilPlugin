@@ -11,12 +11,13 @@ sketches, a loft and, if you asked for one, a mirror. You can open any of them a
 the design does not need the plugin installed to open later. The result is a real solid, not a
 mesh.
 
-The plugin runs sandboxed as a WebAssembly component (`craft:plugin@0.1.0`, capability
-`commands@0.1`). It needs no files, no network and no clock.
+The plugin runs sandboxed as a WebAssembly component (`craft:plugin@0.2.0`, capabilities
+`commands@0.2` and `dialog@0.1`). It needs no files, no network and no clock.
 
 ## Install
 
-You need a SolidCraft build with the plugin host (0.41 or newer).
+You need SolidCraft 0.54 or newer. Older versions refuse the package and say which version it
+needs. Version 0.1.0 of this plugin works with SolidCraft 0.41 to 0.53.
 
 Either install the zip: in **Preferences > Plugins** choose **Install plugin…** and pick
 `solidcraft-airfoil-<version>.zip` from the [latest release](../../releases/latest).
@@ -30,12 +31,41 @@ Or copy it by hand: unzip the release into SolidCraft's plugins folder, so that 
 | macOS | `~/Library/Application Support/SolidCraft/plugins/` |
 | Linux | `$XDG_DATA_HOME/solidcraft/plugins/` (usually `~/.local/share/solidcraft/plugins/`) |
 
-The entries show up under **Model > Plugins**. Each one opens a dialog built from its parameters.
-Each release also has a `.sha256` file you can check the download against.
+A **Wing Designer** button appears on the **Model** tab, in a group named Airfoils & Wings. It
+opens one dialog for everything. Each release also has a `.sha256` file you can check the
+download against.
 
-## Entries
+## The Wing Designer dialog
 
-### `make-wing`: loft a wing
+The dialog starts with **What to make**:
+
+- **Wing**: lofts a wing through airfoil sections.
+- **Airfoil sketch**: draws one airfoil, and can extrude it.
+
+Each choice shows only its own fields. They are grouped into sections you can fold away:
+Airfoils, Planform, Angles, Tip, Winglet and Detail for a wing, and Airfoil and Detail for a sketch.
+Fields that only matter in some cases appear when they apply. For example, the coordinates box
+appears when an airfoil is set to `custom`, the winglet fields when **Winglet** is ticked, and
+the tip length when the tip is rounded.
+
+While you edit, the dialog shows a live preview in the viewport, plus short notes under some of
+the fields:
+
+- **Under each airfoil:** its thickness and camber, and where they peak. For example, "NACA 2412:
+  12.1 % thick at 30 % chord, 2.0 % camber at 39 %". These describe the section as it will be
+  drawn, including the trailing-edge opening and the number of points.
+- **Under the span:** the wing's area, aspect ratio, mean aerodynamic chord and tip chord.
+- **Under the sweep:** the resulting leading-edge and quarter-chord sweep.
+- **Under any field with a problem:** what is wrong, such as a NACA designation that doesn't
+  exist or a winglet blend radius too tight for the tip section.
+
+All of this comes from the plugin's dialog hook. The hook only reads the values and never
+changes the design.
+
+The dialog has one entry, `design`. Scripts choose with `"mode": "wing"` or `"mode": "airfoil"`
+(see [Command line](#command-line)).
+
+### Wing
 
 The axes are:
 
@@ -67,16 +97,17 @@ XZ. All lengths are in mm and all angles in degrees.
 | `root_coordinates`, `tip_coordinates` | | Coordinate text, used when the matching airfoil is `custom` |
 | `tip` | `flat` | `rounded` adds a rounded cap after the last section: on the winglet when there is one, otherwise on the wing |
 | `tip_length` | 50 | How far a rounded tip reaches past the last section, in % of that section's chord |
-| `winglet_height` | 0 | Length of the winglet's straight part, after its blend. 0 means no winglet |
+| `winglet` | false | Add a winglet. The `winglet_*` fields apply only when this is on |
+| `winglet_height` | 60 | Length of the winglet's straight part, after its blend |
 | `winglet_cant` | 15 | Angle from vertical: 0 points straight up, 90 continues in the wing's plane, 180 points straight down |
 | `winglet_radius` | 30 | Radius of the curved blend from wing to winglet, in % of the tip chord. It is refused if it is too tight for the tip section |
 | `winglet_taper` | 0.5 | Winglet tip chord / wing tip chord |
 | `winglet_sweep` | 30 | Sweep of the winglet's twist-axis line along its path from the wing tip. Positive sweeps it aft |
 | `winglet_toe` | 0 | Toe angle at the winglet tip, added gradually along the winglet. Positive turns the leading edge outboard |
 | `winglet_airfoil`, `winglet_coordinates` | *(same as the wing tip)* | The winglet's airfoil. It blends in from the wing tip's airfoil around the curve |
-| `name` | `Wing` | Name of the loft and its body. The sections are named `<name> section N`, `<name> winglet section N` and `<name> tip section N` |
+| `name` | `Wing` (when empty) | Name of the loft and its body. The sections are named `<name> section N`, `<name> winglet section N` and `<name> tip section N` |
 
-The reply reports the reference values of the wing as built:
+A script run gets a reply with the reference values of the wing as built:
 
 - span and tip chord
 - area and aspect ratio
@@ -110,21 +141,18 @@ A rounded tip shrinks copies of the last section toward a point at 40 % of its c
 follow a quarter ellipse of length `tip_length` and close off at an apex point. The tip is added
 past the span (or past the winglet), so `span` is still the length of the main panel.
 
-### `make-airfoil`: one airfoil sketch
+### Airfoil sketch
 
-This entry draws the airfoil on the XZ, XY or YZ plane, with the leading edge at the origin and
-the chord along the sketch's +x. Set `extrude` above 0 to also extrude it into a straight wing
-section. `angle` rotates the airfoil nose-up about the leading edge. The `airfoil`, `coordinates`,
-`points_per_side` and `te_thickness` parameters work as they do for wings.
+This mode draws the airfoil on the XZ, XY or YZ plane (`plane`), with the leading edge at the
+origin and the chord along the sketch's +x. Its other fields:
 
-### `airfoil-info`: look before you build
-
-This is a read-only entry and changes nothing. It returns the airfoil's:
-
-- maximum thickness and camber, and where they are
-- trailing-edge thickness
-- section area per chord²
-- normalised coordinates, in Selig order
+- `chord`: the chord length, in mm.
+- `angle`: rotates the airfoil nose-up about the leading edge.
+- `extrude`: above 0, also extrudes the sketch into a straight wing section.
+- `airfoil` and `coordinates`: choose the airfoil, as `root_airfoil` and `root_coordinates` do for
+  a wing.
+- `points_per_side`, `te_thickness` and `name`: work as they do for a wing. The name defaults to
+  the airfoil's.
 
 ## Airfoils
 
@@ -187,12 +215,23 @@ and `wing.json` is:
 [{"command": "plugin.run", "params": {
   "path": "<plugins>/solidcraft-airfoil",
   "approval": "<the approval hash inspect gave you>",
-  "entry": "make-wing",
-  "params": {"root_airfoil": "NACA 2412", "tip_airfoil": "NACA 0010", "span": 600,
-             "root_chord": 220, "taper_ratio": 0.45, "sweep": 8, "dihedral": 3,
-             "twist": -2.5, "winglet_height": 60, "winglet_cant": 15,
+  "entry": "design",
+  "params": {"mode": "wing", "root_airfoil": "NACA 2412", "tip_airfoil": "NACA 0010",
+             "span": 600, "root_chord": 220, "taper_ratio": 0.45, "sweep": 8, "dihedral": 3,
+             "twist": -2.5, "winglet": true, "winglet_height": 60, "winglet_cant": 15,
              "tip": "rounded", "mirror": true}}}]
 ```
+
+SolidCraft applies the dialog's show/hide rules to script input too, and drops any field the
+dialog would hide. So a script must:
+
+- give `mode`;
+- set `"winglet": true` before the `winglet_*` values count;
+- set `"tip": "rounded"` before `tip_length` counts;
+- set the airfoil to `custom` before its coordinates count.
+
+An airfoil sketch uses `"mode": "airfoil"`, for example
+`{"mode": "airfoil", "airfoil": "NACA 4412", "chord": 80, "extrude": 250}`.
 
 ## Build
 
@@ -212,7 +251,8 @@ cargo install wasm-tools
 ```
 
 `./build.sh` builds the core module, wraps it as a component and leaves the package in
-`dist/solidcraft-airfoil/`. The WIT in `wit/` is a copy of SolidCraft's `craft:plugin@0.1.0`.
+`dist/solidcraft-airfoil/`, with the icon in `icons/`. The WIT in `wit/` is a copy of SolidCraft's
+`craft:plugin@0.2.0`.
 
 ## Tests
 
@@ -224,9 +264,10 @@ cargo install wasm-tools
 - chord, sweep, dihedral and twist placement
 - planform area and mean aerodynamic chord
 - the command sequence sent to the host
+- the dialog hints, and that `plugin.json` matches the fields the code reads
 
 `tests/cli_test.py` runs the built plugin through `solidcraft-cli` and measures the solids it
-makes. It works out the expected values from the textbook formulas on its own:
+makes, after `plugin.check` has validated the manifest. It works out the expected values from the textbook formulas on its own:
 
 - volumes against the integrated section area
 - bounding boxes for chord, span, sweep and dihedral

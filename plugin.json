@@ -1,56 +1,130 @@
 {
   "id": "solidcraft-airfoil",
   "name": "Airfoils & Wings",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Design airfoils (NACA 4/5-digit or .dat coordinates) and loft wings: span, taper, sweep, dihedral, twist, elliptical planforms, rounded tips and winglets, as editable features.",
+  "min_host_version": "0.54.0",
   "capabilities": [
-    "commands@0.1"
+    "commands@0.2",
+    "dialog@0.1"
   ],
   "runtime": {
     "module": "plugin.wasm",
     "entries": [
       {
-        "name": "make-wing",
+        "name": "design",
         "effect": "edit",
+        "dialog_hook": true,
         "input_schema": {
           "type": "object",
+          "title": "Wing & Airfoil Designer",
+          "description": "Design a lofted wing (taper, sweep, dihedral, twist, winglet, rounded tip) or a single airfoil sketch.",
+          "x-solidcraft-icon": "icons/wing.svg",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
           "required": [
-            "root_airfoil",
-            "tip_airfoil",
-            "span",
-            "root_chord",
-            "taper_ratio",
-            "sweep",
-            "dihedral",
-            "twist",
-            "planform",
-            "mirror",
-            "tip",
-            "winglet_height"
+            "mode"
           ],
           "properties": {
+            "mode": {
+              "type": "string",
+              "title": "What to make",
+              "default": "wing",
+              "oneOf": [
+                {
+                  "const": "wing",
+                  "title": "Wing",
+                  "description": "Loft a wing through airfoil sections"
+                },
+                {
+                  "const": "airfoil",
+                  "title": "Airfoil sketch",
+                  "description": "Draw one airfoil, optionally extruded"
+                }
+              ]
+            },
             "root_airfoil": {
               "type": "string",
               "title": "Root airfoil",
-              "description": "NACA 4- or 5-digit (e.g. NACA 2412, NACA 23012), or custom",
               "default": "NACA 2412",
-              "maxLength": 40
+              "maxLength": 40,
+              "description": "NACA 4- or 5-digit, e.g. NACA 2412, NACA 23012; or custom to paste coordinates",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              },
+              "x-solidcraft-section": "Airfoils"
+            },
+            "root_coordinates": {
+              "type": "string",
+              "title": "Root coordinates",
+              "default": "",
+              "maxLength": 60000,
+              "description": "Selig or Lednicer .dat text, e.g. from the UIUC airfoil database",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "root_airfoil",
+                    "in": [
+                      "custom",
+                      "Custom",
+                      "CUSTOM"
+                    ]
+                  }
+                ]
+              }
             },
             "tip_airfoil": {
               "type": "string",
               "title": "Tip airfoil",
-              "description": "Empty: same as root. Sections in between blend from root to tip",
               "default": "",
-              "maxLength": 40
+              "maxLength": 40,
+              "description": "Empty: same as the root. Sections in between blend from root to tip",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
+            },
+            "tip_coordinates": {
+              "type": "string",
+              "title": "Tip coordinates",
+              "default": "",
+              "maxLength": 60000,
+              "description": "Selig or Lednicer .dat text, e.g. from the UIUC airfoil database",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "tip_airfoil",
+                    "in": [
+                      "custom",
+                      "Custom",
+                      "CUSTOM"
+                    ]
+                  }
+                ]
+              }
             },
             "span": {
               "type": "number",
               "title": "Span",
-              "description": "Length of one wing panel, root to tip",
               "default": 500,
               "exclusiveMinimum": 0,
               "maximum": 100000,
-              "unit": "mm"
+              "unit": "mm",
+              "description": "Length of one wing panel, root to tip",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              },
+              "x-solidcraft-section": "Planform"
             },
             "root_chord": {
               "type": "number",
@@ -58,42 +132,23 @@
               "default": 200,
               "exclusiveMinimum": 0,
               "maximum": 100000,
-              "unit": "mm"
+              "unit": "mm",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
             },
             "taper_ratio": {
               "type": "number",
               "title": "Taper ratio",
-              "description": "Tip chord / root chord",
               "default": 0.5,
               "exclusiveMinimum": 0,
-              "maximum": 10
-            },
-            "sweep": {
-              "type": "number",
-              "title": "Sweep",
-              "description": "Sweep of the reference line; positive back, negative forward",
-              "default": 0,
-              "minimum": -79,
-              "maximum": 79,
-              "unit": "°"
-            },
-            "dihedral": {
-              "type": "number",
-              "title": "Dihedral",
-              "description": "Negative for anhedral",
-              "default": 0,
-              "minimum": -59,
-              "maximum": 59,
-              "unit": "°"
-            },
-            "twist": {
-              "type": "number",
-              "title": "Twist",
-              "description": "Tip angle relative to root; negative is washout",
-              "default": 0,
-              "minimum": -45,
-              "maximum": 45,
-              "unit": "°"
+              "maximum": 10,
+              "description": "Tip chord / root chord; 1 is rectangular",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
             },
             "planform": {
               "type": "string",
@@ -108,77 +163,100 @@
                   "const": "elliptical",
                   "title": "Elliptical"
                 }
-              ]
+              ],
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
+            },
+            "sweep": {
+              "type": "number",
+              "title": "Sweep",
+              "default": 0,
+              "minimum": -79,
+              "maximum": 79,
+              "unit": "°",
+              "description": "Positive sweeps the tip back, negative forward",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
+            },
+            "sweep_reference": {
+              "type": "number",
+              "title": "Sweep measured at",
+              "default": 25,
+              "minimum": 0,
+              "maximum": 100,
+              "unit": "%",
+              "description": "Chord position of the swept line: 0 leading edge, 25 quarter chord",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
             },
             "mirror": {
               "type": "boolean",
-              "title": "Mirror (full wing)",
-              "description": "Mirror about XZ and join both halves",
-              "default": false
+              "title": "Both halves",
+              "description": "Mirror about XZ and join into one full wing",
+              "default": false,
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
+            },
+            "dihedral": {
+              "type": "number",
+              "title": "Dihedral",
+              "default": 0,
+              "minimum": -59,
+              "maximum": 59,
+              "unit": "°",
+              "description": "Negative for anhedral",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              },
+              "x-solidcraft-section": "Angles"
             },
             "incidence": {
               "type": "number",
               "title": "Root incidence",
-              "description": "Nose-up angle of the root section",
               "default": 0,
               "minimum": -45,
               "maximum": 45,
-              "unit": "°"
+              "unit": "°",
+              "description": "Nose-up angle of the root section",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
             },
-            "sweep_reference": {
+            "twist": {
               "type": "number",
-              "title": "Sweep reference",
-              "description": "Chord position the sweep is measured at: 0 leading edge, 25 quarter chord",
-              "default": 25,
-              "minimum": 0,
-              "maximum": 100,
-              "unit": "%"
+              "title": "Twist",
+              "default": 0,
+              "minimum": -45,
+              "maximum": 45,
+              "unit": "°",
+              "description": "Tip angle relative to the root; negative is washout",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
             },
             "twist_axis": {
               "type": "number",
               "title": "Twist axis",
-              "description": "Chord position sections turn about",
               "default": 25,
               "minimum": 0,
               "maximum": 100,
-              "unit": "%"
-            },
-            "sections": {
-              "type": "integer",
-              "title": "Sections",
-              "description": "Sections lofted through, root and tip included (default 5, elliptical 12)",
-              "minimum": 2,
-              "maximum": 50
-            },
-            "points_per_side": {
-              "type": "integer",
-              "title": "Points per surface",
-              "default": 30,
-              "minimum": 8,
-              "maximum": 150
-            },
-            "te_thickness": {
-              "type": "number",
-              "title": "Min. trailing edge",
-              "description": "Opens a sharp trailing edge to this thickness; 0 keeps it sharp",
-              "default": 0.2,
-              "minimum": 0,
-              "maximum": 5,
-              "unit": "%"
-            },
-            "root_coordinates": {
-              "type": "string",
-              "title": "Root coordinates",
-              "description": "With root airfoil custom: Selig or Lednicer .dat text",
-              "default": "",
-              "maxLength": 60000
-            },
-            "tip_coordinates": {
-              "type": "string",
-              "title": "Tip coordinates",
-              "description": "With tip airfoil custom: Selig or Lednicer .dat text",
-              "default": "",
-              "maxLength": 60000
+              "unit": "%",
+              "description": "Chord position sections rotate about",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
             },
             "tip": {
               "type": "string",
@@ -193,117 +271,249 @@
                   "const": "rounded",
                   "title": "Rounded"
                 }
-              ]
+              ],
+              "description": "With a winglet, a rounded tip goes on the winglet",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              },
+              "x-solidcraft-section": "Tip"
             },
             "tip_length": {
               "type": "number",
               "title": "Rounded tip length",
-              "description": "How far a rounded tip reaches past the tip section, % of its chord",
               "default": 50,
               "minimum": 5,
               "maximum": 300,
-              "unit": "%"
+              "unit": "%",
+              "description": "How far it reaches past the last section, % of that section's chord",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "tip",
+                    "eq": "rounded"
+                  }
+                ]
+              }
+            },
+            "winglet": {
+              "type": "boolean",
+              "title": "Winglet",
+              "default": false,
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              },
+              "x-solidcraft-section": "Winglet"
             },
             "winglet_height": {
               "type": "number",
-              "title": "Winglet height",
-              "description": "Length of the winglet after its blend; 0 for none",
-              "default": 0,
-              "minimum": 0,
+              "title": "Height",
+              "default": 60,
+              "exclusiveMinimum": 0,
               "maximum": 100000,
-              "unit": "mm"
+              "unit": "mm",
+              "description": "Length of the straight part, after the blend",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "winglet",
+                    "eq": true
+                  }
+                ]
+              }
             },
             "winglet_cant": {
               "type": "number",
-              "title": "Winglet cant",
-              "description": "From vertical: 0 up, 90 in the wing plane, 180 down",
+              "title": "Cant",
               "default": 15,
               "minimum": 0,
               "maximum": 180,
-              "unit": "°"
+              "unit": "°",
+              "description": "From vertical: 0 up, 90 in the wing plane, 180 down",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "winglet",
+                    "eq": true
+                  }
+                ]
+              }
             },
             "winglet_radius": {
               "type": "number",
-              "title": "Winglet blend radius",
-              "description": "% of the tip chord",
+              "title": "Blend radius",
               "default": 30,
               "minimum": 5,
               "maximum": 500,
-              "unit": "%"
+              "unit": "%",
+              "description": "% of the tip chord",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "winglet",
+                    "eq": true
+                  }
+                ]
+              }
             },
             "winglet_taper": {
               "type": "number",
-              "title": "Winglet taper",
-              "description": "Winglet tip chord / wing tip chord",
+              "title": "Taper",
               "default": 0.5,
               "exclusiveMinimum": 0,
-              "maximum": 2
+              "maximum": 2,
+              "description": "Winglet tip chord / wing tip chord",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "winglet",
+                    "eq": true
+                  }
+                ]
+              }
             },
             "winglet_sweep": {
               "type": "number",
-              "title": "Winglet sweep",
+              "title": "Sweep",
               "default": 30,
               "minimum": -75,
               "maximum": 75,
-              "unit": "°"
+              "unit": "°",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "winglet",
+                    "eq": true
+                  }
+                ]
+              }
             },
             "winglet_toe": {
               "type": "number",
-              "title": "Winglet toe",
-              "description": "At the winglet tip; positive turns the leading edge outboard",
+              "title": "Toe",
               "default": 0,
               "minimum": -20,
               "maximum": 20,
-              "unit": "°"
+              "unit": "°",
+              "description": "At the winglet tip; positive turns the leading edge outboard",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "winglet",
+                    "eq": true
+                  }
+                ]
+              }
             },
             "winglet_airfoil": {
               "type": "string",
-              "title": "Winglet airfoil",
-              "description": "Empty: same as the wing tip",
+              "title": "Airfoil",
               "default": "",
-              "maxLength": 40
+              "maxLength": 40,
+              "description": "Empty: same as the wing tip",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "winglet",
+                    "eq": true
+                  }
+                ]
+              }
             },
             "winglet_coordinates": {
               "type": "string",
               "title": "Winglet coordinates",
-              "description": "With winglet airfoil custom: Selig or Lednicer .dat text",
               "default": "",
-              "maxLength": 60000
+              "maxLength": 60000,
+              "description": "Selig or Lednicer .dat text, e.g. from the UIUC airfoil database",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "winglet",
+                    "eq": true
+                  },
+                  {
+                    "field": "winglet_airfoil",
+                    "in": [
+                      "custom",
+                      "Custom",
+                      "CUSTOM"
+                    ]
+                  }
+                ]
+              }
             },
-            "name": {
-              "type": "string",
-              "title": "Name",
-              "default": "Wing",
-              "maxLength": 60
-            }
-          }
-        },
-        "slots": [
-          {
-            "kind": "ribbon",
-            "name": "Airfoils"
-          }
-        ]
-      },
-      {
-        "name": "make-airfoil",
-        "effect": "edit",
-        "input_schema": {
-          "type": "object",
-          "required": [
-            "airfoil",
-            "chord",
-            "plane",
-            "angle",
-            "extrude"
-          ],
-          "properties": {
             "airfoil": {
               "type": "string",
               "title": "Airfoil",
-              "description": "NACA 4- or 5-digit (e.g. NACA 0012), or custom",
               "default": "NACA 2412",
-              "maxLength": 40
+              "maxLength": 40,
+              "description": "NACA 4- or 5-digit, e.g. NACA 2412, NACA 23012; or custom to paste coordinates",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "airfoil"
+              },
+              "x-solidcraft-section": "Airfoil"
+            },
+            "coordinates": {
+              "type": "string",
+              "title": "Coordinates",
+              "default": "",
+              "maxLength": 60000,
+              "description": "Selig or Lednicer .dat text, e.g. from the UIUC airfoil database",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "airfoil"
+                  },
+                  {
+                    "field": "airfoil",
+                    "in": [
+                      "custom",
+                      "Custom",
+                      "CUSTOM"
+                    ]
+                  }
+                ]
+              }
             },
             "chord": {
               "type": "number",
@@ -311,7 +521,11 @@
               "default": 100,
               "exclusiveMinimum": 0,
               "maximum": 100000,
-              "unit": "mm"
+              "unit": "mm",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "airfoil"
+              }
             },
             "plane": {
               "type": "string",
@@ -321,103 +535,93 @@
                 "XZ",
                 "XY",
                 "YZ"
-              ]
+              ],
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "airfoil"
+              }
             },
             "angle": {
               "type": "number",
               "title": "Angle",
-              "description": "Nose-up rotation about the leading edge",
               "default": 0,
               "minimum": -90,
               "maximum": 90,
-              "unit": "°"
+              "unit": "°",
+              "description": "Nose-up rotation about the leading edge",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "airfoil"
+              }
             },
             "extrude": {
               "type": "number",
               "title": "Extrude",
-              "description": "0 draws the sketch only",
               "default": 0,
               "minimum": 0,
               "maximum": 100000,
-              "unit": "mm"
+              "unit": "mm",
+              "description": "0 draws the sketch only",
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "airfoil"
+              }
             },
             "points_per_side": {
               "type": "integer",
               "title": "Points per surface",
               "default": 30,
               "minimum": 8,
-              "maximum": 150
+              "maximum": 150,
+              "description": "Cosine-spaced points on each surface of every section",
+              "x-solidcraft-section": "Detail"
+            },
+            "sections": {
+              "type": "integer",
+              "title": "Sections",
+              "default": 5,
+              "minimum": 2,
+              "maximum": 50,
+              "description": "Sections lofted through, root and tip included",
+              "x-solidcraft-defaults": [
+                {
+                  "when": {
+                    "field": "planform",
+                    "eq": "elliptical"
+                  },
+                  "value": 12
+                }
+              ],
+              "x-solidcraft-visible-when": {
+                "field": "mode",
+                "eq": "wing"
+              }
             },
             "te_thickness": {
               "type": "number",
               "title": "Min. trailing edge",
-              "description": "0 keeps a sharp trailing edge",
               "default": 0.2,
               "minimum": 0,
               "maximum": 5,
-              "unit": "%"
-            },
-            "coordinates": {
-              "type": "string",
-              "title": "Coordinates",
-              "description": "With airfoil custom: Selig or Lednicer .dat text",
-              "default": "",
-              "maxLength": 60000
+              "unit": "%",
+              "description": "Opens a sharp trailing edge to this thickness; 0 keeps it sharp"
             },
             "name": {
               "type": "string",
               "title": "Name",
-              "description": "Empty: the airfoil's name",
               "default": "",
-              "maxLength": 60
+              "maxLength": 60,
+              "description": "Empty: Wing, or the airfoil's name"
             }
           }
         },
         "slots": [
           {
             "kind": "ribbon",
-            "name": "Airfoils"
+            "name": "Model",
+            "label": "Wing Designer"
           }
         ]
-      },
-      {
-        "name": "airfoil-info",
-        "effect": "read",
-        "input_schema": {
-          "type": "object",
-          "required": [
-            "airfoil"
-          ],
-          "properties": {
-            "airfoil": {
-              "type": "string",
-              "title": "Airfoil",
-              "default": "NACA 2412",
-              "maxLength": 40
-            },
-            "coordinates": {
-              "type": "string",
-              "title": "Coordinates",
-              "default": "",
-              "maxLength": 60000
-            },
-            "points_per_side": {
-              "type": "integer",
-              "title": "Points per surface",
-              "default": 30,
-              "minimum": 8,
-              "maximum": 150
-            },
-            "te_thickness": {
-              "type": "number",
-              "title": "Min. trailing edge",
-              "default": 0,
-              "minimum": 0,
-              "maximum": 5,
-              "unit": "%"
-            }
-          }
-        }
       }
     ],
     "commands": [

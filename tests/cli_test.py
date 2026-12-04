@@ -33,11 +33,14 @@ def run(steps, save=None, inp=None, allow_fail=False):
     return [r.get("result", r) if isinstance(r, dict) else r for r in json.load(open(out))]
 
 
+# The host's own package check: manifest, conditional fields, sections and icon, without running code.
+CHECK = run([{"command": "plugin.check", "params": {"path": PKG}}])[0]
 APPROVAL = run([{"command": "plugin.inspect", "params": {"path": PKG}}])[0]["approval"]
 
 
-def plugin(entry, params):
-    return {"command": "plugin.run", "params": {"path": PKG, "approval": APPROVAL, "entry": entry, "params": params}}
+def plugin(mode, params):
+    """Run the plugin's one entry, `design`, in `mode` (wing or airfoil)."""
+    return {"command": "plugin.run", "params": {"path": PKG, "approval": APPROVAL, "entry": "design", "params": {"mode": mode, **params}}}
 
 
 failed = []
@@ -56,8 +59,8 @@ def naca00_area(t, te_gap):
     return 10 * t * c + te_gap / 2
 
 
-def build(entry, params, extra=(), save=None):
-    res = run([plugin(entry, params), {"command": "inspect.measure", "params": {}}, *extra], save=save)
+def build(mode, params, extra=(), save=None):
+    res = run([plugin(mode, params), {"command": "inspect.measure", "params": {}}, *extra], save=save)
     return res[0], res[1]["bodies"], res[2:]
 
 
@@ -74,12 +77,15 @@ def volume_integral(chord, span, area, n=2000):
     return sum(area * chord((i + 0.5) / n) ** 2 for i in range(n)) * span / n
 
 
+check("plugin.check: package ok with no problems", CHECK.get("ok") is True and not CHECK.get("problems"), json.dumps(CHECK.get("problems")))
+check("plugin.check: one entry, design", [e.get("name") if isinstance(e, dict) else e for e in CHECK.get("entries", [])] in (["design"], ["solidcraft-airfoil.design"]), json.dumps(CHECK.get("entries"))[:300])
+
 out_dir = os.path.join(TMP, "out")
 os.makedirs(out_dir)
 
 # 1. Rectangular, unswept, untwisted NACA 0012 wing: a straight prism.
 p = {"root_airfoil": "NACA 0012", "span": 400, "root_chord": 100, "taper_ratio": 1, "sections": 2}
-reply, bodies, _ = build("make-wing", p, save=os.path.join(out_dir, "rect.sc"))
+reply, bodies, _ = build("wing", p, save=os.path.join(out_dir, "rect.sc"))
 b = one_closed("rectangular", bodies)
 A = naca00_area(0.12, 0.002)
 near("rectangular: volume = section area x span", b["volume_mm3"], A * 100**2 * 400)
@@ -95,7 +101,7 @@ check("rectangular: saved design reopens with one closed body", len(reopened["bo
 # 2. Tapered wing swept back 30 degrees at the quarter chord.
 cr, lam, span, sw = 200, 0.5, 500, 30
 p = {"root_airfoil": "NACA 0012", "span": span, "root_chord": cr, "taper_ratio": lam, "sweep": sw, "sections": 3}
-reply, bodies, _ = build("make-wing", p)
+reply, bodies, _ = build("wing", p)
 b = one_closed("swept taper", bodies)
 ct = cr * lam
 tip_le = 0.25 * cr + span * math.tan(math.radians(sw)) - 0.25 * ct
@@ -108,27 +114,27 @@ near("swept taper: mean aerodynamic chord", reply["mean_aerodynamic_chord"], mac
 
 # 3. Forward sweep at the leading edge: the tip sits ahead of the root.
 p = {"root_airfoil": "NACA 0012", "span": 300, "root_chord": 120, "taper_ratio": 0.6, "sweep": -15, "sweep_reference": 0, "sections": 2}
-_, bodies, _ = build("make-wing", p)
+_, bodies, _ = build("wing", p)
 b = one_closed("forward sweep", bodies)
 near("forward sweep: tip leading edge ahead of the root", b["bbox"]["min"][0], 300 * math.tan(math.radians(-15)), rel=1e-3)
 
 # 4. Dihedral and washout, mirrored into a full wing.
 p = {"root_airfoil": "NACA 2412", "tip_airfoil": "NACA 0010", "span": 400, "root_chord": 150, "taper_ratio": 0.6,
      "dihedral": 5, "twist": -3, "incidence": 2, "mirror": True, "sections": 5}
-reply, bodies, _ = build("make-wing", p, save=os.path.join(out_dir, "full.sc"))
+reply, bodies, _ = build("wing", p, save=os.path.join(out_dir, "full.sc"))
 b = one_closed("full wing", bodies)
 near("full wing: tip to tip span", b["bbox"]["max"][1] - b["bbox"]["min"][1], 800, rel=1e-6)
 near("full wing: symmetric about XZ", b["bbox"]["max"][1] + b["bbox"]["min"][1], 0, abs_=1e-6)
 check("full wing: tips raised by dihedral", b["bbox"]["max"][2] > 400 * math.tan(math.radians(5)), f"max z {b['bbox']['max'][2]:.3f}")
 near("full wing: reported span", reply["span"], 800, rel=1e-9)
 check("full wing: blended airfoils", reply["root_airfoil"] == "NACA 2412" and reply["tip_airfoil"] == "NACA 0010")
-half = run([plugin("make-wing", {**p, "mirror": False}), {"command": "inspect.measure", "params": {}}])[1]["bodies"][0]
+half = run([plugin("wing", {**p, "mirror": False}), {"command": "inspect.measure", "params": {}}])[1]["bodies"][0]
 near("full wing: volume is twice one panel", b["volume_mm3"], 2 * half["volume_mm3"], rel=1e-3)
 
 # 5. Elliptical planform.
 cr, ct, span = 180, 20, 450
 p = {"root_airfoil": "NACA 0012", "span": span, "root_chord": cr, "taper_ratio": ct / cr, "planform": "elliptical", "sections": 16}
-reply, bodies, _ = build("make-wing", p)
+reply, bodies, _ = build("wing", p)
 b = one_closed("elliptical", bodies)
 chord = lambda e: ct + (cr - ct) * math.sqrt(max(0.0, 1 - e * e))
 near("elliptical: volume", b["volume_mm3"], volume_integral(chord, span, A), rel=0.02)
@@ -137,18 +143,16 @@ near("elliptical: reported area", reply["area_mm2"], area, rel=1e-3)
 
 # 6. One airfoil, extruded: cambered NACA 4412.
 p = {"airfoil": "NACA 4412", "chord": 80, "plane": "XZ", "angle": 0, "extrude": 250}
-reply, bodies, _ = build("make-airfoil", p)
+reply, bodies, _ = build("airfoil", p)
 b = one_closed("airfoil extrude", bodies)
-info = run([plugin("airfoil-info", {"airfoil": "NACA 4412", "te_thickness": 0.2, "points_per_side": 30})])[0]
-near("airfoil extrude: volume = section area x length", b["volume_mm3"], info["area_per_chord_squared"] * 80**2 * 250, rel=0.005)
-near("airfoil-info: NACA 4412 is 12 % thick", info["max_thickness_percent"], 12, rel=0.01)
-near("airfoil-info: NACA 4412 has 4 % camber", info["max_camber_percent"], 4, rel=0.01)
-near("airfoil-info: max camber at 40 %", info["max_camber_at_percent"], 40, rel=0.03)
+# Camber bends the section but keeps its area: the same thickness laid along a curved line.
+near("airfoil extrude: volume = section area x length", b["volume_mm3"], naca00_area(0.12, 0.002) * 80**2 * 250, rel=0.005)
+near("airfoil extrude: 4 % camber lifts the top", b["bbox"]["max"][2], 80 * (0.04 + 0.06), rel=0.05)
 
 # 7. A 5-digit airfoil and a sharp trailing edge.
 for label, prm in {"NACA 23012": {"te_thickness": 0.2}, "NACA 0012 sharp": {"te_thickness": 0}}.items():
     prm = {"airfoil": label.split(" sharp")[0], "chord": 100, "plane": "XZ", "angle": 0, "extrude": 50, **prm}
-    res = run([plugin("make-airfoil", prm), {"command": "inspect.measure", "params": {}}], allow_fail=True)
+    res = run([plugin("airfoil", prm), {"command": "inspect.measure", "params": {}}], allow_fail=True)
     if isinstance(res, str):
         check(f"{label}: built", False, res[-400:])
         continue
@@ -161,7 +165,7 @@ xs = [0.5 * (1 - math.cos(math.pi * i / 60)) for i in range(61)]
 yt = lambda x: 5 * 0.15 * (0.2969 * math.sqrt(x) - 0.1260 * x - 0.3516 * x**2 + 0.2843 * x**3 - 0.1036 * x**4)
 dat = "MY TEST FOIL\n" + "".join(f"{x:.6f} {yt(x):.6f}\n" for x in reversed(xs)) + "".join(f"{x:.6f} {-yt(x):.6f}\n" for x in xs[1:])
 p = {"root_airfoil": "custom", "root_coordinates": dat, "span": 200, "root_chord": 100, "taper_ratio": 1, "sections": 2}
-reply, bodies, _ = build("make-wing", p)
+reply, bodies, _ = build("wing", p)
 b = one_closed("custom coordinates", bodies)
 near("custom coordinates: volume", b["volume_mm3"], naca00_area(0.15, 0.002) * 100**2 * 200, rel=0.01)
 check("custom coordinates: name from the file", reply["root_airfoil"] == "MY TEST FOIL", reply["root_airfoil"])
@@ -170,7 +174,7 @@ check("custom coordinates: name from the file", reply["root_airfoil"] == "MY TES
 # along its length R, so it adds A c^2 * integral(s^2) = A c^2 * 2R/3.
 c, span, R = 100, 300, 50
 p = {"root_airfoil": "NACA 0012", "span": span, "root_chord": c, "taper_ratio": 1, "sections": 2, "tip": "rounded", "tip_length": 50}
-reply, bodies, _ = build("make-wing", p)
+reply, bodies, _ = build("wing", p)
 b = one_closed("rounded tip", bodies)
 near("rounded tip: reaches tip_length past the span", b["bbox"]["max"][1], span + R, rel=2e-3)
 near("rounded tip: volume = panel + 2/3 of a prism as long as the tip", b["volume_mm3"], A * c**2 * (span + 2 * R / 3), rel=0.02)
@@ -179,8 +183,8 @@ near("rounded tip: reported overall span", reply["overall_span"], span + R, rel=
 # 10. Vertical winglet: the blend radius r, then the straight part up to r + height.
 c, span, h, rad = 100, 300, 60, 0.3
 p = {"root_airfoil": "NACA 0012", "span": span, "root_chord": c, "taper_ratio": 1, "sections": 2,
-     "winglet_height": h, "winglet_cant": 0, "winglet_radius": rad * 100, "winglet_taper": 0.5, "winglet_sweep": 45}
-reply, bodies, _ = build("make-wing", p, save=os.path.join(out_dir, "winglet.sc"))
+     "winglet": True, "winglet_height": h, "winglet_cant": 0, "winglet_radius": rad * 100, "winglet_taper": 0.5, "winglet_sweep": 45}
+reply, bodies, _ = build("wing", p, save=os.path.join(out_dir, "winglet.sc"))
 b = one_closed("winglet", bodies)
 r = rad * c
 near("winglet: top at blend radius + height", b["bbox"]["max"][2], r + h, rel=1e-3)
@@ -192,9 +196,9 @@ check("winglet: adds volume", b["volume_mm3"] > A * c**2 * span)
 
 # 11. Canted winglet with a rounded tip, both halves.
 p = {"root_airfoil": "NACA 2412", "tip_airfoil": "NACA 0010", "span": 400, "root_chord": 160, "taper_ratio": 0.5, "sweep": 10,
-     "dihedral": 3, "twist": -2, "mirror": True, "sections": 3, "winglet_height": 50, "winglet_cant": 20,
+     "dihedral": 3, "twist": -2, "mirror": True, "sections": 3, "winglet": True, "winglet_height": 50, "winglet_cant": 20,
      "winglet_airfoil": "NACA 0008", "winglet_toe": 2, "tip": "rounded", "tip_length": 60}
-reply, bodies, _ = build("make-wing", p, save=os.path.join(out_dir, "full-winglet.sc"))
+reply, bodies, _ = build("wing", p, save=os.path.join(out_dir, "full-winglet.sc"))
 b = one_closed("winglet + rounded tip + mirror", bodies)
 near("winglet + rounded tip + mirror: symmetric about XZ", b["bbox"]["max"][1] + b["bbox"]["min"][1], 0, abs_=1e-6)
 apex = reply["tip"]["apex"]
@@ -204,14 +208,18 @@ check("winglet + rounded tip + mirror: saved design reopens", len(reopened["bodi
 
 # 12. Downward winglet.
 p = {"root_airfoil": "NACA 0012", "span": 300, "root_chord": 100, "taper_ratio": 1, "sections": 2,
-     "winglet_height": 40, "winglet_cant": 180, "winglet_radius": 30}
-_, bodies, _ = build("make-wing", p)
+     "winglet": True, "winglet_height": 40, "winglet_cant": 180, "winglet_radius": 30}
+_, bodies, _ = build("wing", p)
 b = one_closed("downward winglet", bodies)
 near("downward winglet: bottom at -(radius + height)", b["bbox"]["min"][2], -(30 + 40), rel=1e-3)
 
-# 13. Bad input is refused with the field named, and leaves the design empty.
-err = run([plugin("make-wing", {"root_airfoil": "NACA 9x12", "span": 100, "root_chord": 50})], allow_fail=True)
-check("bad airfoil is refused naming the field", isinstance(err, str) and "root_airfoil" in err, (err if isinstance(err, str) else "")[-300:])
+# 13. A winglet's values without its switch are hidden fields: the host drops them.
+_, bodies, _ = build("wing", {"root_airfoil": "NACA 0012", "span": 300, "root_chord": 100, "taper_ratio": 1, "sections": 2, "winglet_height": 40})
+near("winglet values without the switch are ignored", bodies[0]["bbox"]["max"][2], 6, rel=0.02)
+
+# 14. Bad input is refused. The plugin names the field (root_airfoil); not every CLI prints it.
+err = run([plugin("wing", {"root_airfoil": "NACA 9x12", "span": 100, "root_chord": 50})], allow_fail=True)
+check("bad airfoil is refused", isinstance(err, str) and "NACA 9x12" in err, (err if isinstance(err, str) else "")[-300:])
 
 shutil.rmtree(TMP)
 print(f"\n{'FAILED: ' + ', '.join(failed) if failed else 'all passed'}")

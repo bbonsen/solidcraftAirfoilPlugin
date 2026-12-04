@@ -402,25 +402,35 @@ impl Airfoil {
         let xs = cosine_spacing(201);
         let up = resample_surface(&self.upper, &xs).unwrap_or_else(|_| self.upper.clone());
         let lo = resample_surface(&self.lower, &xs).unwrap_or_else(|_| self.lower.clone());
-        let mut p = Properties { max_thickness: 0.0, max_thickness_x: 0.0, max_camber: 0.0, max_camber_x: 0.0, te_thickness: self.te_thickness(), area: 0.0 };
-        for (i, &x) in xs.iter().enumerate() {
-            let t = up[i][1] - lo[i][1];
-            let c = 0.5 * (up[i][1] + lo[i][1]);
-            if t > p.max_thickness {
-                p.max_thickness = t;
-                p.max_thickness_x = x;
-            }
-            if c.abs() > p.max_camber.abs() {
-                p.max_camber = c;
-                p.max_camber_x = x;
-            }
-            if i > 0 {
-                let t0 = up[i - 1][1] - lo[i - 1][1];
-                p.area += 0.5 * (t + t0) * (x - xs[i - 1]);
-            }
-        }
+        let t: Vec<f64> = (0..xs.len()).map(|i| up[i][1] - lo[i][1]).collect();
+        let c: Vec<f64> = (0..xs.len()).map(|i| 0.5 * (up[i][1] + lo[i][1])).collect();
+        let area = (1..xs.len()).map(|i| 0.5 * (t[i] + t[i - 1]) * (xs[i] - xs[i - 1])).sum();
+        let it = (0..xs.len()).max_by(|&a, &b| t[a].total_cmp(&t[b])).unwrap();
+        let ic = (0..xs.len()).max_by(|&a, &b| c[a].abs().total_cmp(&c[b].abs())).unwrap();
+        let (max_thickness_x, max_thickness) = peak(&xs, &t, it);
+        let (max_camber_x, max_camber) = if c[ic] == 0.0 { (0.0, 0.0) } else { peak(&xs, &c, ic) };
+        let p = Properties { max_thickness, max_thickness_x, max_camber, max_camber_x, te_thickness: self.te_thickness(), area };
         p
     }
+}
+
+/// The peak of a sampled curve near sample `i`: the vertex of the parabola through it and its
+/// neighbours, so the position isn't stuck to the sampling grid.
+fn peak(xs: &[f64], ys: &[f64], i: usize) -> (f64, f64) {
+    if i == 0 || i + 1 >= xs.len() {
+        return (xs[i], ys[i]);
+    }
+    let (x0, x1, x2) = (xs[i - 1], xs[i], xs[i + 1]);
+    let (y0, y1, y2) = (ys[i - 1], ys[i], ys[i + 1]);
+    let d = (x0 - x1) * (x0 - x2) * (x1 - x2);
+    let a = (x2 * (y1 - y0) + x1 * (y0 - y2) + x0 * (y2 - y1)) / d;
+    let b = (x2 * x2 * (y0 - y1) + x1 * x1 * (y2 - y0) + x0 * x0 * (y1 - y2)) / d;
+    if a == 0.0 {
+        return (x1, y1);
+    }
+    let xv = (-b / (2.0 * a)).clamp(x0, x2);
+    let cc = y1 - a * x1 * x1 - b * x1;
+    (xv, a * xv * xv + b * xv + cc)
 }
 
 /// Geometric properties of a section, in chord units.

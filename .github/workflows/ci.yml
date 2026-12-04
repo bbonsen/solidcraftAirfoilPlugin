@@ -22,8 +22,8 @@ jobs:
           import json, os
           m = json.load(open("plugin.json"))
           size = os.path.getsize("plugin.json")
-          assert size <= 16 * 1024, f"plugin.json is {size} bytes; SolidCraft caps manifests at 16 KiB"
-          assert m["capabilities"] == ["commands@0.1"]
+          assert size <= 64 * 1024, f"plugin.json is {size} bytes; SolidCraft caps manifests at 64 KiB"
+          assert m["capabilities"] == ["commands@0.2", "dialog@0.1"]
           print("manifest ok,", size, "bytes")
           PY
       - uses: actions/upload-artifact@v4

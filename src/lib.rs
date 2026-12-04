@@ -121,8 +121,10 @@ pub fn parse_wing(v: &Value) -> Result<WingInput, FieldError> {
         }
         other => return Err(("tip".into(), format!("`{other}` is not flat or rounded"))),
     };
-    let height = num(v, "winglet_height", 0.0);
-    let winglet = if height == 0.0 {
+    // `winglet` switches it on in the dialog; a script may give just a height.
+    let on = v.get("winglet").and_then(Value::as_bool).unwrap_or_else(|| num(v, "winglet_height", 0.0) > 0.0);
+    let height = num(v, "winglet_height", 60.0);
+    let winglet = if !on {
         None
     } else {
         let wl = Winglet {
@@ -346,7 +348,15 @@ pub fn airfoil_outline(a: &AirfoilInput) -> Vec<[f64; 2]> {
 }
 
 pub fn make_airfoil<R: Runner>(r: &mut R, a: &AirfoilInput) -> Result<Value, String> {
-    let reply = r.run("sketch.create", json!({"plane": a.plane, "name": a.name}))?;
+    // Explicit axes so the sketch's up is the world's up whatever the host's convention for the
+    // named planes (on 0.55 the XZ plane's sketch y points along -Z).
+    let (x_dir, y_dir) = match a.plane.as_str() {
+        "XY" => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        "YZ" => ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        _ => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+    };
+    let plane = json!({"origin": [0.0, 0.0, 0.0], "x_dir": x_dir, "y_dir": y_dir});
+    let reply = r.run("sketch.create", json!({"plane": plane, "name": a.name}))?;
     draw_outline(r, &airfoil_outline(a))?;
     r.run("sketch.finish", json!({}))?;
     let mut out = json!({
@@ -378,6 +388,131 @@ pub fn airfoil_info(v: &Value) -> Result<Value, FieldError> {
         "area_per_chord_squared": r6(p.area),
         "coordinates": pts(&foil.contour()),
     }))
+}
+
+/// The one entry, `design`: a wing or a single airfoil, by `mode`.
+pub fn design<R: Runner>(r: &mut R, v: &Value) -> Result<Value, DesignError> {
+    match mode(v) {
+        "wing" => {
+            let w = parse_wing(v).map_err(DesignError::Input)?;
+            make_wing(r, &w).map_err(DesignError::Build)
+        }
+        "airfoil" => {
+            let a = parse_airfoil(v).map_err(DesignError::Input)?;
+            make_airfoil(r, &a).map_err(DesignError::Build)
+        }
+        other => Err(DesignError::Input(("mode".into(), format!("`{other}` is not wing or airfoil")))),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum DesignError {
+    /// A field is wrong: the field and why.
+    Input(FieldError),
+    /// The host refused a command.
+    Build(String),
+}
+
+fn mode(v: &Value) -> &str {
+    text(v, "mode", "wing")
+}
+
+/// One line about an airfoil for a dialog hint.
+pub fn describe(foil: &Airfoil) -> String {
+    let p = foil.properties();
+    let camber = if p.max_camber.abs() < 5e-4 {
+        "symmetric".to_owned()
+    } else {
+        format!("{:.1} % camber at {:.0} %", p.max_camber * 100.0, p.max_camber_x * 100.0)
+    };
+    format!("{}: {:.1} % thick at {:.0} % chord, {camber}", foil.name, p.max_thickness * 100.0, p.max_thickness_x * 100.0)
+}
+
+/// A whole number with thin spaces between thousands: 75 000.
+fn grouped(x: f64) -> String {
+    let digits = format!("{:.0}", x.abs());
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    if x < 0.0 {
+        format!("-{out}")
+    } else {
+        out
+    }
+}
+
+/// The dialog hook: a hint line under the fields the current values say something about. Each
+/// airfoil field gets its thickness and camber; the span gets the wing's reference values; a
+/// field with a problem gets the problem. It only reads the values and builds nothing.
+pub fn dialog_hints(v: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    let mut hint = |field: &str, text: String| {
+        let mut t = text;
+        if t.len() > 1000 {
+            let mut cut = 1000;
+            while !t.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            t.truncate(cut);
+        }
+        out.insert(field.to_owned(), json!({"hint": t}));
+    };
+    let shape = match parse_shape(v) {
+        Ok(s) => s,
+        Err((f, why)) => {
+            hint(&f, format!("Not valid: {why}"));
+            return Value::Object(out);
+        }
+    };
+    let foil = |designation: &str, coords: &str, field: &str| load_airfoil(designation, coords, &shape, field);
+    let line = |r: Result<Airfoil, FieldError>| match r {
+        Ok(a) => describe(&a),
+        Err((_, why)) => format!("Not valid: {why}"),
+    };
+    if mode(v) == "airfoil" {
+        hint("airfoil", line(foil(text(v, "airfoil", "NACA 2412"), text(v, "coordinates", ""), "airfoil")));
+        return Value::Object(out);
+    }
+    hint("root_airfoil", line(foil(text(v, "root_airfoil", "NACA 2412"), text(v, "root_coordinates", ""), "root_airfoil")));
+    let tip = text(v, "tip_airfoil", "").trim();
+    if tip.is_empty() && text(v, "tip_coordinates", "").trim().is_empty() {
+        hint("tip_airfoil", "Same as the root".to_owned());
+    } else {
+        hint("tip_airfoil", line(foil(tip, text(v, "tip_coordinates", ""), "tip_airfoil")));
+    }
+    if v.get("winglet").and_then(Value::as_bool) == Some(true) {
+        let wl = text(v, "winglet_airfoil", "").trim();
+        if wl.is_empty() && text(v, "winglet_coordinates", "").trim().is_empty() {
+            hint("winglet_airfoil", "Same as the wing tip".to_owned());
+        } else {
+            hint("winglet_airfoil", line(foil(wl, text(v, "winglet_coordinates", ""), "winglet_airfoil")));
+        }
+    }
+    match parse_wing(v) {
+        Ok(w) => {
+            let r = wing::reference(&w.wing);
+            let both = if w.wing.mirror { ", both halves" } else { "" };
+            hint(
+                "span",
+                format!(
+                    "Area {} mm²{both}, aspect ratio {:.2}, mean aerodynamic chord {:.1} mm, tip chord {:.1} mm",
+                    grouped(r.area),
+                    r.aspect_ratio,
+                    r.mac,
+                    r.tip_chord
+                ),
+            );
+            hint("sweep", format!("Leading edge {:.1}°, quarter chord {:.1}°", r.le_sweep_deg, r.quarter_chord_sweep_deg));
+        }
+        // Airfoil problems are already under their own fields.
+        Err((f, why)) if !f.ends_with("_airfoil") => hint(&f, format!("Not valid: {why}")),
+        Err(_) => {}
+    }
+    Value::Object(out)
 }
 
 #[cfg(test)]
@@ -469,6 +604,72 @@ mod tests {
     }
 
     #[test]
+    fn design_dispatches_on_mode() {
+        let mut r = Record::default();
+        let out = design(&mut r, &json!({"mode": "airfoil", "airfoil": "NACA 0012", "extrude": 10})).unwrap();
+        assert_eq!(out["airfoil"], "NACA 0012");
+        assert_eq!(r.0.last().unwrap().0, "solid.extrude");
+        let mut r = Record::default();
+        design(&mut r, &json!({"span": 100, "root_chord": 40})).unwrap();
+        assert!(r.0.iter().any(|(c, _)| c == "solid.loft"), "no mode means a wing");
+        assert_eq!(design(&mut Record::default(), &json!({"mode": "fuselage"})).unwrap_err(), DesignError::Input(("mode".into(), "`fuselage` is not wing or airfoil".into())));
+    }
+
+    #[test]
+    fn winglet_switch() {
+        // The dialog's switch, with the height defaulting; off ignores a height.
+        assert!(parse_wing(&json!({"winglet": true})).unwrap().winglet.is_some_and(|(w, _)| w.height == 60.0));
+        assert!(parse_wing(&json!({"winglet": false, "winglet_height": 80})).unwrap().winglet.is_none());
+        assert!(parse_wing(&json!({"winglet_height": 80})).unwrap().winglet.is_some());
+        assert_eq!(parse_wing(&json!({"winglet": true, "winglet_height": 0})).err().unwrap().0, "winglet_height");
+    }
+
+    #[test]
+    fn hints() {
+        let h = dialog_hints(&json!({"mode": "wing", "root_airfoil": "NACA 2412", "span": 500, "root_chord": 200, "taper_ratio": 0.5, "mirror": true}));
+        // The section as drawn: the default 0.2 % trailing-edge opening adds a little thickness,
+        // and the flat camber peak sits at 39-40 % with 30 points per surface.
+        let root = h["root_airfoil"]["hint"].as_str().unwrap();
+        assert!(root.starts_with("NACA 2412: 12.1 % thick at 30 % chord, 2.0 % camber at"), "{root}");
+        assert_eq!(h["tip_airfoil"]["hint"], "Same as the root");
+        assert_eq!(h["span"]["hint"], "Area 150 000 mm², both halves, aspect ratio 6.67, mean aerodynamic chord 155.6 mm, tip chord 100.0 mm");
+        assert!(h.get("winglet_airfoil").is_none());
+        let h = dialog_hints(&json!({"mode": "wing", "root_airfoil": "NACA 9x", "tip_airfoil": "NACA 0012"}));
+        assert!(h["root_airfoil"]["hint"].as_str().unwrap().starts_with("Not valid: `NACA 9x`"));
+        assert_eq!(h["tip_airfoil"]["hint"], "NACA 0012: 12.1 % thick at 31 % chord, symmetric");
+        assert!(h.get("span").is_none());
+        let h = dialog_hints(&json!({"mode": "wing", "winglet": true, "winglet_radius": 5, "root_airfoil": "NACA 0018"}));
+        assert!(h["winglet_radius"]["hint"].as_str().unwrap().starts_with("Not valid: the blend radius"), "{h}");
+        assert_eq!(h["winglet_airfoil"]["hint"], "Same as the wing tip");
+        let h = dialog_hints(&json!({"mode": "airfoil", "airfoil": "NACA 23012"}));
+        assert!(h["airfoil"]["hint"].as_str().unwrap().starts_with("NACA 23012: 12."));
+        assert_eq!(h.as_object().unwrap().len(), 1);
+        assert_eq!(grouped(1234567.4), "1 234 567");
+    }
+
+    #[test]
+    fn manifest_matches_the_code() {
+        let m: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+        assert_eq!(m["version"], env!("CARGO_PKG_VERSION"));
+        let entries = m["runtime"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["name"], "design");
+        let props = entries[0]["input_schema"]["properties"].as_object().unwrap();
+        // Every field the hook hints at exists, and every manifest default parses.
+        for k in ["root_airfoil", "tip_airfoil", "winglet_airfoil", "airfoil", "span", "sweep", "winglet_radius"] {
+            assert!(props.contains_key(k), "{k}");
+        }
+        let defaults: serde_json::Map<String, Value> = props.iter().filter_map(|(k, p)| p.get("default").map(|d| (k.clone(), d.clone()))).collect();
+        let mut wing = Value::Object(defaults.clone());
+        wing["winglet"] = json!(true);
+        wing["tip"] = json!("rounded");
+        assert!(design(&mut Record::default(), &wing).is_ok());
+        let mut foil = Value::Object(defaults);
+        foil["mode"] = json!("airfoil");
+        assert!(design(&mut Record::default(), &foil).is_ok());
+    }
+
+    #[test]
     fn sharp_trailing_edge_has_no_line() {
         let v = json!({"airfoil": "NACA 0012", "te_thickness": 0});
         let a = parse_airfoil(&v).unwrap();
@@ -511,11 +712,11 @@ mod tests {
 
 #[cfg(target_arch = "wasm32")]
 mod guest {
-    wit_bindgen::generate!({ path: "wit", world: "command-plugin" });
+    wit_bindgen::generate!({ path: "wit", world: "command-dialog-plugin" });
 
     use super::*;
     use craft::plugin::{
-        commands, log,
+        commands,
         types::{FieldFailure, PluginError},
     };
 
@@ -533,23 +734,31 @@ mod guest {
         PluginError::InvalidInput(FieldFailure { field, reason })
     }
 
+    fn unknown(entry: &str) -> PluginError {
+        invalid(("entry".into(), format!("unknown entry {entry}")))
+    }
+
     struct Airfoils;
     impl exports::craft::plugin::entry::Guest for Airfoils {
         fn execute(entry: String, params: String) -> Result<String, PluginError> {
-            let v: Value = serde_json::from_str(&params).unwrap_or(json!({}));
-            match entry.as_str() {
-                "make-wing" => {
-                    let w = parse_wing(&v).map_err(invalid)?;
-                    log::log(log::Level::Info, &format!("lofting {} through {} sections", w.name, w.wing.sections));
-                    make_wing(&mut Host, &w).map(|v| v.to_string()).map_err(PluginError::Trap)
-                }
-                "make-airfoil" => {
-                    let a = parse_airfoil(&v).map_err(invalid)?;
-                    make_airfoil(&mut Host, &a).map(|v| v.to_string()).map_err(PluginError::Trap)
-                }
-                "airfoil-info" => airfoil_info(&v).map(|v| v.to_string()).map_err(invalid),
-                other => Err(invalid(("entry".into(), format!("unknown entry {other}")))),
+            if entry != "design" {
+                return Err(unknown(&entry));
             }
+            let v: Value = serde_json::from_str(&params).unwrap_or(json!({}));
+            match design(&mut Host, &v) {
+                Ok(out) => Ok(out.to_string()),
+                Err(DesignError::Input(e)) => Err(invalid(e)),
+                Err(DesignError::Build(e)) => Err(PluginError::Trap(e)),
+            }
+        }
+    }
+    impl exports::craft::plugin::dialog_provider::Guest for Airfoils {
+        fn update_fields(entry: String, values: String) -> Result<String, PluginError> {
+            if entry != "design" {
+                return Err(unknown(&entry));
+            }
+            let v: Value = serde_json::from_str(&values).unwrap_or(json!({}));
+            Ok(dialog_hints(&v).to_string())
         }
     }
     export!(Airfoils);

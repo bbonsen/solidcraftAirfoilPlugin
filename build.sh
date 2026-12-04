@@ -8,5 +8,5 @@ cargo build --release --lib --target wasm32-unknown-unknown
 out=dist/solidcraft-airfoil
 rm -rf "$out"; mkdir -p "$out"
 wasm-tools component new "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/solidcraft_airfoil.wasm" -o "$out/plugin.wasm"
-cp plugin.json README.md LICENSE "$out/"
+cp -r plugin.json README.md LICENSE icons "$out/"
 echo "built $out"
