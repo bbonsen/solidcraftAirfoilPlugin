@@ -6,6 +6,10 @@ or back), dihedral and twist. You can also add a winglet and a rounded tip. The 
 airfoil sketch per span station and lofts a solid through them. It can also mirror the panel into
 a full wing.
 
+![A swept, tapered and twisted wing with winglets, made with the plugin](docs/preview.png)
+
+*NACA 2412 at the root blending to NACA 0010 at the tip: 600 mm half span, 220 mm root chord, taper 0.45, 12° sweep, 3° dihedral, −2.5° twist, mirrored, with swept winglets in NACA 0008.*
+
 Everything it makes is made with ordinary SolidCraft commands. Your timeline gets plain section
 sketches, a loft and, if you asked for one, a mirror. You can open any of them and edit it, and
 the design does not need the plugin installed to open later. The result is a real solid, not a
