@@ -23,8 +23,12 @@ The plugin runs sandboxed as a WebAssembly component (`craft:plugin@0.2.0`, capa
 You need SolidCraft 0.54 or newer. Older versions refuse the package and say which version it
 needs. Version 0.1.0 of this plugin works with SolidCraft 0.41 to 0.53.
 
-Either install the zip: in **Preferences > Plugins** choose **Install plugin…** and pick
-`solidcraft-airfoil-<version>.zip` from the [latest release](../../releases/latest).
+**Download:** [solidcraft-airfoil-0.2.0.zip](https://github.com/bbonsen/solidcraftAirfoilPlugin/releases/download/v0.2.0/solidcraft-airfoil-0.2.0.zip)
+([checksum](https://github.com/bbonsen/solidcraftAirfoilPlugin/releases/download/v0.2.0/solidcraft-airfoil-0.2.0.zip.sha256)).
+Newer versions are on the [latest release](https://github.com/bbonsen/solidcraftAirfoilPlugin/releases/latest) page.
+
+Either install the zip: in **Preferences > Plugins** choose **Install plugin…** and pick the
+downloaded `solidcraft-airfoil-<version>.zip`.
 
 Or copy it by hand: unzip the release into SolidCraft's plugins folder, so that you end up with a
 `solidcraft-airfoil` folder holding `plugin.json` and `plugin.wasm`.
