@@ -187,6 +187,34 @@ pub fn looks_like_coordinates(text: &str) -> bool {
     text.split(|c: char| c.is_whitespace() || c == ';' || (!comma && c == ',')).filter(|t| number(t, comma).is_some()).count() >= 14
 }
 
+/// The surface point counts, if the first two numbers can be a Lednicer counts line.
+fn lednicer_counts(v: &[f64]) -> Option<(usize, usize)> {
+    match v {
+        [a, b, ..] if *a >= 2.0 && *b >= 2.0 && a.fract() == 0.0 && b.fract() == 0.0 => Some((*a as usize, *b as usize)),
+        _ => None,
+    }
+}
+
+/// Whether numbers that start with a Lednicer counts line hold that many points, with the upper
+/// surface running from the leading edge back to the trailing edge.
+fn fits_lednicer(v: &[f64]) -> bool {
+    let Some((nu, nl)) = lednicer_counts(v) else { return false };
+    let rest: Vec<&[f64]> = v[2..].chunks(2).collect();
+    v.len() % 2 == 0 && rest.len() == nu + nl && rest[0][0] < rest[nu - 1][0]
+}
+
+/// Whether x y numbers form a Selig contour: at least 7 points, starting and ending at the
+/// trailing edge (the far end of the chord) and going round the leading edge in between.
+fn selig_like(v: &[f64]) -> bool {
+    if v.len() % 2 != 0 || v.len() < 14 {
+        return false;
+    }
+    let xs: Vec<f64> = v.iter().step_by(2).copied().collect();
+    let (lo, hi) = xs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+    let near_te = |x: f64| x >= lo + 0.9 * (hi - lo);
+    hi > lo && near_te(xs[0]) && near_te(xs[xs.len() - 1])
+}
+
 /// The title (if any) and the x y pairs of a .dat text. The text may have lost its line breaks
 /// (pasted into a one-line field): then the title is whatever comes before the numbers.
 fn parse_dat(text: &str) -> Result<(Option<String>, Vec<[f64; 2]>), String> {
@@ -210,19 +238,38 @@ fn parse_dat(text: &str) -> Result<(Option<String>, Vec<[f64; 2]>), String> {
     let mut title: Option<String> = None;
     if lines.len() <= 2 {
         // Everything on one line (or a title line and one line of numbers): the numbers are the
-        // longest run of number tokens at the end; anything before them is the title.
-        let tokens: Vec<String> = lines.iter().flat_map(|l| split(l)).collect();
+        // longest run of number tokens at the end; anything before them is the title. A title on
+        // a line of its own is kept whole, even when it ends in numbers.
+        let (head, body) = match lines.as_slice() {
+            [t, rest @ ..] if !rest.is_empty() && nums(t).is_none() => (Some(t.trim()), rest),
+            all => (None, all),
+        };
+        let tokens: Vec<String> = body.iter().flat_map(|l| split(l)).collect();
         let first_num = tokens.iter().rposition(|t| number(t, comma).is_none()).map_or(0, |i| i + 1);
         let mut start = first_num;
         if (tokens.len() - start) % 2 != 0 && start < tokens.len() {
             // An odd count: the first number belongs to the title (`NACA 2412 1.0 0.0 ...`).
             start += 1;
         }
-        let v: Vec<f64> = tokens[start..].iter().filter_map(|t| number(t, comma)).collect();
+        let values = |from: usize| -> Vec<f64> { tokens[from..].iter().filter_map(|t| number(t, comma)).collect() };
+        if head.is_none() {
+            // A flattened title may end in a pair of whole numbers (`MY FOIL 12 24`) that looks
+            // like a Lednicer counts line. Take it as the title's when the counts do not fit the
+            // data and the numbers after it form a Selig contour on their own.
+            let mut s = start;
+            while lednicer_counts(&values(s)).is_some() && !fits_lednicer(&values(s)) && s + 2 < tokens.len() {
+                s += 2;
+            }
+            let v = values(s);
+            if s != start && (fits_lednicer(&v) || (lednicer_counts(&v).is_none() && selig_like(&v))) {
+                start = s;
+            }
+        }
+        let v = values(start);
         if v.len() >= 6 {
             pairs = v.chunks(2).map(|c| [c[0], c[1]]).collect();
         }
-        let t = tokens[..start].join(" ");
+        let t = head.into_iter().map(str::to_owned).chain(tokens[..start].iter().cloned()).collect::<Vec<_>>().join(" ");
         if !t.is_empty() {
             title = Some(t);
         }
@@ -707,6 +754,42 @@ mod tests {
         let comma = dat.replace('.', ",");
         let a = resolve("custom", &comma, 40).unwrap();
         assert!(close(a.properties().max_thickness, want.properties().max_thickness, 1e-9));
+    }
+
+    #[test]
+    fn title_ending_in_two_numbers() {
+        // A nine-point Selig file whose title ends in two whole numbers: flattening it must not
+        // turn `12 24` into a Lednicer counts line.
+        let body = "1 0.001\n0.75 0.04\n0.5 0.06\n0.25 0.06\n0 0\n0.25 -0.04\n0.5 -0.03\n0.75 -0.02\n1 -0.001";
+        let dat = format!("MY FOIL 12 24\n{body}\n");
+        let want = resolve("custom", &dat, 31).unwrap();
+        assert_eq!(want.name, "MY FOIL 12 24");
+        let two_lines = format!("MY FOIL 12 24\n{}", body.replace('\n', " "));
+        for text in [dat.replace('\n', " "), dat.replace('\n', "\t"), two_lines] {
+            let a = resolve("custom", &text, 31).unwrap_or_else(|e| panic!("{e}: {text}"));
+            assert_eq!(a.name, "MY FOIL 12 24");
+            assert_eq!(a, want);
+            assert_eq!(resolve(&text, "", 31).unwrap().name, "MY FOIL 12 24");
+        }
+        // A full profile with such a title, flattened.
+        let full = selig_dat("MY FOIL 12 24").replace("\r\n", " ");
+        assert_eq!(resolve(&full, "", 40).unwrap().name, "MY FOIL 12 24");
+
+        // Lednicer files keep working flattened, also behind a title ending in two numbers.
+        let a = resolve("NACA 2412", "", 20).unwrap();
+        let mut led = format!("{}. {}.", a.upper.len(), a.lower.len());
+        for p in a.upper.iter().chain(a.lower.iter()) {
+            led += &format!(" {:.5} {:.5}", p[0], p[1]);
+        }
+        let plain = resolve("custom", &format!("NACA 2412 {led}"), 40).unwrap();
+        assert_eq!(plain.name, "NACA 2412");
+        assert!(close(plain.properties().max_thickness, 0.12, 2e-3));
+        let numbered = resolve("custom", &format!("FOIL 12 24 {led}"), 40).unwrap();
+        assert_eq!(numbered.name, "FOIL 12 24");
+        assert_eq!((numbered.upper, numbered.lower), (plain.upper, plain.lower));
+        // A Lednicer file whose counts are wrong is still reported as such.
+        let bad = format!("NACA 2412 {led}").replacen(&format!("{}.", a.upper.len()), "50.", 1);
+        assert!(resolve("custom", &bad, 40).unwrap_err().contains("Lednicer"));
     }
 
     #[test]
