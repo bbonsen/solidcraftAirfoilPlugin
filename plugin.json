@@ -1,7 +1,7 @@
 {
   "id": "solidcraft-airfoil",
   "name": "Airfoils & Wings",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Design airfoils (NACA 4/5-digit or .dat coordinates) and loft wings: span, taper, sweep, dihedral, twist, elliptical planforms, rounded tips and winglets, as editable features.",
   "min_host_version": "0.54.0",
   "capabilities": [
@@ -47,8 +47,8 @@
               "type": "string",
               "title": "Root airfoil",
               "default": "NACA 2412",
-              "maxLength": 40,
-              "description": "NACA 4- or 5-digit, e.g. NACA 2412, NACA 23012; or custom to paste coordinates",
+              "maxLength": 60000,
+              "description": "NACA 4- or 5-digit, e.g. NACA 2412, NACA 23012; or paste a whole .dat file (Selig or Lednicer) here",
               "x-solidcraft-visible-when": {
                 "field": "mode",
                 "eq": "wing"
@@ -82,8 +82,8 @@
               "type": "string",
               "title": "Tip airfoil",
               "default": "",
-              "maxLength": 40,
-              "description": "Empty: same as the root. Sections in between blend from root to tip",
+              "maxLength": 60000,
+              "description": "Empty: same as the root. NACA designation; or paste a whole .dat file (Selig or Lednicer) here. Sections in between blend from root to tip",
               "x-solidcraft-visible-when": {
                 "field": "mode",
                 "eq": "wing"
@@ -162,11 +162,56 @@
                 {
                   "const": "elliptical",
                   "title": "Elliptical"
+                },
+                {
+                  "const": "double",
+                  "title": "Double trapezoid (two panels)"
                 }
               ],
               "x-solidcraft-visible-when": {
                 "field": "mode",
                 "eq": "wing"
+              }
+            },
+            "break_position": {
+              "type": "number",
+              "title": "Break position",
+              "default": 50,
+              "minimum": 5,
+              "maximum": 95,
+              "unit": "%",
+              "description": "Where the inner panel ends, as % of the half span",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "planform",
+                    "eq": "double"
+                  }
+                ]
+              }
+            },
+            "break_taper": {
+              "type": "number",
+              "title": "Break taper",
+              "default": 0.8,
+              "exclusiveMinimum": 0,
+              "maximum": 10,
+              "description": "Chord at the break / root chord",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "planform",
+                    "eq": "double"
+                  }
+                ]
               }
             },
             "sweep": {
@@ -176,7 +221,7 @@
               "minimum": -79,
               "maximum": 79,
               "unit": "°",
-              "description": "Positive sweeps the tip back, negative forward",
+              "description": "Positive sweeps the tip back, negative forward. For a double trapezoid: the inner panel",
               "x-solidcraft-visible-when": {
                 "field": "mode",
                 "eq": "wing"
@@ -193,6 +238,27 @@
               "x-solidcraft-visible-when": {
                 "field": "mode",
                 "eq": "wing"
+              }
+            },
+            "outer_sweep": {
+              "type": "number",
+              "title": "Outer sweep",
+              "default": 0,
+              "minimum": -79,
+              "maximum": 79,
+              "unit": "°",
+              "description": "Sweep of the outer panel, at the same chord fraction",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "planform",
+                    "eq": "double"
+                  }
+                ]
               }
             },
             "mirror": {
@@ -212,12 +278,33 @@
               "minimum": -59,
               "maximum": 59,
               "unit": "°",
-              "description": "Negative for anhedral",
+              "description": "Negative for anhedral. For a double trapezoid: the inner panel",
               "x-solidcraft-visible-when": {
                 "field": "mode",
                 "eq": "wing"
               },
               "x-solidcraft-section": "Angles"
+            },
+            "outer_dihedral": {
+              "type": "number",
+              "title": "Outer dihedral",
+              "default": 0,
+              "minimum": -59,
+              "maximum": 59,
+              "unit": "°",
+              "description": "Dihedral of the outer panel (polyhedral)",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "mode",
+                    "eq": "wing"
+                  },
+                  {
+                    "field": "planform",
+                    "eq": "double"
+                  }
+                ]
+              }
             },
             "incidence": {
               "type": "number",
@@ -438,8 +525,8 @@
               "type": "string",
               "title": "Airfoil",
               "default": "",
-              "maxLength": 40,
-              "description": "Empty: same as the wing tip",
+              "maxLength": 60000,
+              "description": "Empty: same as the wing tip. NACA designation; or paste a whole .dat file (Selig or Lednicer) here",
               "x-solidcraft-visible-when": {
                 "all": [
                   {
@@ -484,8 +571,8 @@
               "type": "string",
               "title": "Airfoil",
               "default": "NACA 2412",
-              "maxLength": 40,
-              "description": "NACA 4- or 5-digit, e.g. NACA 2412, NACA 23012; or custom to paste coordinates",
+              "maxLength": 60000,
+              "description": "NACA 4- or 5-digit, e.g. NACA 2412, NACA 23012; or paste a whole .dat file (Selig or Lednicer) here",
               "x-solidcraft-visible-when": {
                 "field": "mode",
                 "eq": "airfoil"

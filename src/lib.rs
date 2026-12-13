@@ -84,7 +84,13 @@ pub fn parse_wing(v: &Value) -> Result<WingInput, FieldError> {
     let planform = match text(v, "planform", "trapezoidal") {
         "trapezoidal" => Planform::Trapezoidal,
         "elliptical" => Planform::Elliptical,
-        other => return Err(("planform".into(), format!("`{other}` is not trapezoidal or elliptical"))),
+        "double" => Planform::Double {
+            break_eta: num(v, "break_position", 50.0) / 100.0,
+            break_ratio: num(v, "break_taper", 0.8),
+            outer_sweep_deg: num(v, "outer_sweep", 0.0),
+            outer_dihedral_deg: num(v, "outer_dihedral", 0.0),
+        },
+        other => return Err(("planform".into(), format!("`{other}` is not trapezoidal, elliptical or double"))),
     };
     let default_sections = if planform == Planform::Elliptical { 12.0 } else { 5.0 };
     let wing = WingParams {
@@ -226,7 +232,10 @@ pub fn make_wing<R: Runner>(r: &mut R, w: &WingInput) -> Result<Value, String> {
         }));
         end = Some((frame, sref));
     }
-    let loft = r.run("solid.loft", json!({"sections": refs, "operation": "new", "name": w.name, "body_name": w.name}))?;
+    // A double trapezoid is lofted panel by panel, so the edges keep their kink at the break
+    // instead of being smoothed through it.
+    let split = p.break_eta().and_then(|b| stations.iter().position(|&e| (e - b).abs() < 1e-12)).unwrap_or(refs.len() - 1);
+    let loft = r.run("solid.loft", json!({"sections": refs[..=split], "operation": "new", "name": w.name, "body_name": w.name}))?;
     let body = loft
         .get("created_bodies")
         .and_then(Value::as_array)
@@ -234,6 +243,9 @@ pub fn make_wing<R: Runner>(r: &mut R, w: &WingInput) -> Result<Value, String> {
         .and_then(Value::as_str)
         .unwrap_or(&w.name)
         .to_owned();
+    if split + 1 < refs.len() {
+        r.run("solid.loft", json!({"sections": refs[split..], "operation": "join", "targets": [body], "name": format!("{} outer panel", w.name)}))?;
+    }
     let (mut end_frame, mut end_ref) = end.expect("at least two sections");
     let mut extent = end_frame.outline.iter().map(|&q| end_frame.world(q)).collect::<Vec<_>>();
     let mut out = json!({});
@@ -292,6 +304,14 @@ pub fn make_wing<R: Runner>(r: &mut R, w: &WingInput) -> Result<Value, String> {
         "tip_airfoil": w.tip.name,
         "sections": sections,
     });
+    if let Some(o) = &rf.outer {
+        reply["break"] = json!({
+            "y": round3(o.break_y),
+            "chord": round3(o.break_chord),
+            "outer_leading_edge_sweep": round3(o.le_sweep_deg),
+            "outer_quarter_chord_sweep": round3(o.quarter_chord_sweep_deg),
+        });
+    }
     for k in ["winglet", "tip"] {
         if let Some(x) = out.get(k) {
             reply[k] = x.clone();
@@ -506,7 +526,14 @@ pub fn dialog_hints(v: &Value) -> Value {
                     r.tip_chord
                 ),
             );
-            hint("sweep", format!("Leading edge {:.1}°, quarter chord {:.1}°", r.le_sweep_deg, r.quarter_chord_sweep_deg));
+            match &r.outer {
+                None => hint("sweep", format!("Leading edge {:.1}°, quarter chord {:.1}°", r.le_sweep_deg, r.quarter_chord_sweep_deg)),
+                Some(o) => {
+                    hint("sweep", format!("Inner panel: leading edge {:.1}°, quarter chord {:.1}°", r.le_sweep_deg, r.quarter_chord_sweep_deg));
+                    hint("outer_sweep", format!("Outer panel: leading edge {:.1}°, quarter chord {:.1}°", o.le_sweep_deg, o.quarter_chord_sweep_deg));
+                    hint("break_taper", format!("Chord at the break {:.1} mm, {:.1} mm from the root", o.break_chord, o.break_y));
+                }
+            }
         }
         // Airfoil problems are already under their own fields.
         Err((f, why)) if !f.ends_with("_airfoil") => hint(&f, format!("Not valid: {why}")),
@@ -552,6 +579,43 @@ mod tests {
         assert_eq!(out["span"], 800.0);
         // Spline point count: 2n - 1 for the default 30 points per side.
         assert_eq!(r.0[1].1["points"].as_array().unwrap().len(), 59);
+    }
+
+    #[test]
+    fn double_trapezoid_lofts_each_panel() {
+        let v = json!({"root_airfoil": "NACA 2412", "span": 500, "root_chord": 200, "taper_ratio": 0.4, "sections": 5,
+            "planform": "double", "break_position": 40, "break_taper": 0.9, "sweep": 0, "outer_sweep": 10, "outer_dihedral": 6});
+        let w = parse_wing(&v).unwrap();
+        let mut r = Record::default();
+        let out = make_wing(&mut r, &w).unwrap();
+        let lofts: Vec<&Value> = r.0.iter().filter(|(c, _)| c == "solid.loft").map(|(_, p)| p).collect();
+        assert_eq!(lofts.len(), 2);
+        // Inner panel root to break, outer panel break to tip, sharing the break's section.
+        let (a, b) = (lofts[0]["sections"].as_array().unwrap(), lofts[1]["sections"].as_array().unwrap());
+        assert_eq!(a.last(), b.first());
+        assert_eq!(a.len() + b.len() - 1, w.wing.stations().len());
+        assert_eq!(lofts[1]["operation"], "join");
+        assert_eq!(out["break"]["y"], 200.0);
+        assert_eq!(out["break"]["chord"], 180.0);
+        let h = dialog_hints(&v);
+        assert!(h["sweep"]["hint"].as_str().unwrap().starts_with("Inner panel: leading edge"), "{h}");
+        assert!(h["outer_sweep"]["hint"].as_str().unwrap().starts_with("Outer panel"), "{h}");
+        assert!(h["break_taper"]["hint"].as_str().unwrap().contains("180.0 mm"), "{h}");
+        let bad = json!({"planform": "double", "break_position": 99});
+        assert_eq!(parse_wing(&bad).err().unwrap().0, "break_position");
+    }
+
+    #[test]
+    fn dat_pasted_into_the_airfoil_field() {
+        let a = airfoil::resolve("NACA 4412", "", 30).unwrap();
+        let mut dat = String::from("MY FOIL");
+        for p in a.upper.iter().rev().chain(a.lower.iter().skip(1)) {
+            dat += &format!(" {:.5} {:.5}", p[0], p[1]);
+        }
+        let w = parse_wing(&json!({"root_airfoil": dat})).unwrap();
+        assert_eq!(w.root.name, "MY FOIL");
+        let h = dialog_hints(&json!({"mode": "wing", "root_airfoil": dat}));
+        assert!(h["root_airfoil"]["hint"].as_str().unwrap().starts_with("MY FOIL: 12."), "{h}");
     }
 
     #[test]
@@ -656,13 +720,15 @@ mod tests {
         assert_eq!(entries[0]["name"], "design");
         let props = entries[0]["input_schema"]["properties"].as_object().unwrap();
         // Every field the hook hints at exists, and every manifest default parses.
-        for k in ["root_airfoil", "tip_airfoil", "winglet_airfoil", "airfoil", "span", "sweep", "winglet_radius"] {
+        for k in ["root_airfoil", "tip_airfoil", "winglet_airfoil", "airfoil", "span", "sweep", "winglet_radius", "outer_sweep", "break_taper"] {
             assert!(props.contains_key(k), "{k}");
         }
         let defaults: serde_json::Map<String, Value> = props.iter().filter_map(|(k, p)| p.get("default").map(|d| (k.clone(), d.clone()))).collect();
         let mut wing = Value::Object(defaults.clone());
         wing["winglet"] = json!(true);
         wing["tip"] = json!("rounded");
+        assert!(design(&mut Record::default(), &wing).is_ok());
+        wing["planform"] = json!("double");
         assert!(design(&mut Record::default(), &wing).is_ok());
         let mut foil = Value::Object(defaults);
         foil["mode"] = json!("airfoil");

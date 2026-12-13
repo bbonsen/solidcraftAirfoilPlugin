@@ -170,6 +170,13 @@ b = one_closed("custom coordinates", bodies)
 near("custom coordinates: volume", b["volume_mm3"], naca00_area(0.15, 0.002) * 100**2 * 200, rel=0.01)
 check("custom coordinates: name from the file", reply["root_airfoil"] == "MY TEST FOIL", reply["root_airfoil"])
 
+# 8b. The same file pasted straight into the airfoil field, its line breaks lost (one-line field).
+flat = dat.replace("\n", " ")
+reply, bodies, _ = build("wing", {**p, "root_airfoil": flat, "root_coordinates": ""})
+b = one_closed("pasted into the airfoil field", bodies)
+near("pasted into the airfoil field: volume", b["volume_mm3"], naca00_area(0.15, 0.002) * 100**2 * 200, rel=0.01)
+check("pasted into the airfoil field: name", reply["root_airfoil"] == "MY TEST FOIL", reply["root_airfoil"])
+
 # 9. Rounded tip on a rectangular wing. The cap scales the tip section by s = sqrt(1 - (d/R)^2)
 # along its length R, so it adds A c^2 * integral(s^2) = A c^2 * 2R/3.
 c, span, R = 100, 300, 50
@@ -216,6 +223,21 @@ near("downward winglet: bottom at -(radius + height)", b["bbox"]["min"][2], -(30
 # 13. A winglet's values without its switch are hidden fields: the host drops them.
 _, bodies, _ = build("wing", {"root_airfoil": "NACA 0012", "span": 300, "root_chord": 100, "taper_ratio": 1, "sections": 2, "winglet_height": 40})
 near("winglet values without the switch are ignored", bodies[0]["bbox"]["max"][2], 6, rel=0.02)
+
+# 15. Double trapezoid: 200 mm root, 160 mm at the break 200 mm out, 80 mm tip; the outer panel
+# swept 30 degrees at the quarter chord (its tip then reaches furthest aft) and given 10 degrees of dihedral.
+span, cr, yb, cb, ct = 500, 200, 200, 160, 80
+chord = lambda e: cr + (cb - cr) * e * span / yb if e * span <= yb else cb + (ct - cb) * (e * span - yb) / (span - yb)
+p = {"root_airfoil": "NACA 0012", "span": span, "root_chord": cr, "taper_ratio": ct / cr, "sections": 5, "planform": "double",
+     "break_position": 100 * yb / span, "break_taper": cb / cr, "outer_sweep": 30, "outer_dihedral": 10}
+reply, bodies, _ = build("wing", p)
+b = one_closed("double trapezoid", bodies)
+near("double trapezoid: volume", b["volume_mm3"], volume_integral(chord, span, naca00_area(0.12, 0.002), n=5000), rel=0.005)
+qc_tip = 0.25 * cr + (span - yb) * math.tan(math.radians(30))
+near("double trapezoid: tip trailing edge (outer sweep)", b["bbox"]["max"][0], qc_tip + 0.75 * ct, rel=0.003)
+z_tip = (span - yb) * math.tan(math.radians(10))
+near("double trapezoid: tip raised by the outer dihedral only", b["bbox"]["max"][2], z_tip + 0.06 * ct, rel=0.02)
+near("double trapezoid: reported area", reply["area_mm2"], 0.5 * (cr + cb) * yb + 0.5 * (cb + ct) * (span - yb), rel=1e-6)
 
 # 14. Bad input is refused. The plugin names the field (root_airfoil); not every CLI prints it.
 err = run([plugin("wing", {"root_airfoil": "NACA 9x12", "span": 100, "root_chord": 50})], allow_fail=True)

@@ -52,9 +52,14 @@ The dialog starts with **What to make**:
 
 Each choice shows only its own fields. They are grouped into sections you can fold away:
 Airfoils, Planform, Angles, Tip, Winglet and Detail for a wing, and Airfoil and Detail for a sketch.
-Fields that only matter in some cases appear when they apply. For example, the coordinates box
-appears when an airfoil is set to `custom`, the winglet fields when **Winglet** is ticked, and
-the tip length when the tip is rounded.
+Fields that only matter in some cases appear when they apply. For example, the break fields
+appear for a double trapezoid, the winglet fields when **Winglet** is ticked, and the tip length
+when the tip is rounded.
+
+To use your own airfoil, open its `.dat` file in a text editor, copy everything, and paste it into
+the airfoil field (where it says `NACA 2412`). The note under the field then shows the airfoil's
+name, thickness and camber, so you can see it was read. The field is a single line, so the line
+breaks disappear when you paste; that is fine.
 
 While you edit, the dialog shows a live preview in the viewport, plus short notes under some of
 the fields:
@@ -63,7 +68,9 @@ the fields:
   12.1 % thick at 30 % chord, 2.0 % camber at 39 %". These describe the section as it will be
   drawn, including the trailing-edge opening and the number of points.
 - **Under the span:** the wing's area, aspect ratio, mean aerodynamic chord and tip chord.
-- **Under the sweep:** the resulting leading-edge and quarter-chord sweep.
+- **Under the sweep:** the resulting leading-edge and quarter-chord sweep. For a double trapezoid,
+  the inner panel's under **Sweep**, the outer panel's under **Outer sweep**, and the chord at the
+  break under **Break taper**.
 - **Under any field with a problem:** what is wrong, such as a NACA designation that doesn't
   exist or a winglet blend radius too tight for the tip section.
 
@@ -86,23 +93,27 @@ XZ. All lengths are in mm and all angles in degrees.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `root_airfoil` | `NACA 2412` | The root section. Use a NACA 4- or 5-digit designation, or `custom` (see below) |
-| `tip_airfoil` | *(same as root)* | The tip section. The sections in between blend linearly from root to tip |
+| `root_airfoil` | `NACA 2412` | The root section: a NACA 4- or 5-digit designation, or the text of a `.dat` file pasted in (see [Airfoils](#airfoils)) |
+| `tip_airfoil` | *(same as root)* | The tip section, given the same way. The sections in between blend linearly from root to tip |
 | `span` | 500 | Length of one wing panel, root to tip |
 | `root_chord` | 200 | Chord at the root |
 | `taper_ratio` | 0.5 | Tip chord / root chord. 1 gives a rectangular wing |
-| `sweep` | 0 | Sweep of the reference line. Positive sweeps the tip back, negative sweeps it forward |
+| `sweep` | 0 | Sweep of the reference line. Positive sweeps the tip back, negative sweeps it forward. For a double trapezoid, the inner panel's |
 | `sweep_reference` | 25 | Chord position (%) that the sweep is measured at. 0 is the leading edge, 25 the quarter chord |
-| `dihedral` | 0 | Dihedral angle. A negative value gives anhedral |
+| `dihedral` | 0 | Dihedral angle. A negative value gives anhedral. For a double trapezoid, the inner panel's |
 | `twist` | 0 | Tip angle relative to the root, linear along the span. A negative value is washout (tip nose-down) |
 | `incidence` | 0 | Nose-up angle of the root section. The twist is added on top |
 | `twist_axis` | 25 | Chord position (%) that the sections rotate about for incidence and twist |
-| `planform` | `trapezoidal` | `trapezoidal` gives a straight taper. `elliptical` gives c = c_tip + (c_root - c_tip)·√(1 - η²), with stations clustered toward the tip |
+| `planform` | `trapezoidal` | `trapezoidal` gives a straight taper. `elliptical` gives c = c_tip + (c_root - c_tip)·√(1 - η²), with stations clustered toward the tip. `double` gives two trapezoidal panels meeting at a break (see below) |
+| `break_position` | 50 | Double trapezoid: where the inner panel ends, in % of the span |
+| `break_taper` | 0.8 | Double trapezoid: chord at the break / root chord. `taper_ratio` is still tip chord / root chord |
+| `outer_sweep` | 0 | Double trapezoid: sweep of the outer panel, measured at the same chord position as `sweep` |
+| `outer_dihedral` | 0 | Double trapezoid: dihedral of the outer panel (polyhedral) |
 | `mirror` | false | Mirror the panel about the XZ plane and join both halves into one body |
 | `sections` | 5 (elliptical: 12) | Number of sections lofted through, root and tip included, 2 to 50 |
 | `points_per_side` | 30 | Points per airfoil surface, cosine-spaced, 8 to 150 |
 | `te_thickness` | 0.2 | Minimum trailing-edge thickness, in % of chord. A sharp trailing edge is opened to this, and 0 keeps it sharp |
-| `root_coordinates`, `tip_coordinates` | | Coordinate text, used when the matching airfoil is `custom` |
+| `root_coordinates`, `tip_coordinates` | | Coordinate text, used when the matching airfoil is `custom`. Kept for scripts written for 0.2.0; pasting into the airfoil field does the same |
 | `tip` | `flat` | `rounded` adds a rounded cap after the last section: on the winglet when there is one, otherwise on the wing |
 | `tip_length` | 50 | How far a rounded tip reaches past the last section, in % of that section's chord |
 | `winglet` | false | Add a winglet. The `winglet_*` fields apply only when this is on |
@@ -127,6 +138,20 @@ A script run gets a reply with the reference values of the wing as built:
 
 The area, aspect ratio and mean aerodynamic chord are for the wing panel only, without the winglet
 or the rounded tip. These values cover both halves when the wing is mirrored.
+
+#### Double trapezoid
+
+![A double-trapezoid wing seen from above, with the break in each half](docs/double-trapezoid.png)
+
+*A double trapezoid with the FAD24 airfoil: 750 mm half span, break at 55 %, 2° dihedral inboard and
+8° outboard, 6° outer sweep, rounded tips.*
+
+The chord runs straight from the root to the break, then straight on to the tip. Each panel's
+sweep line and dihedral are straight too, with a kink at the break. The twist still runs evenly
+from root to tip. The sections are shared between the panels in proportion to their spans, with
+one section exactly at the break. Each panel is lofted on its own and the two are joined, so the
+edges keep a sharp kink at the break instead of being rounded through it. The reply gets a `break`
+entry with its position, chord and the outer panel's sweeps.
 
 #### Winglets
 
@@ -172,14 +197,19 @@ then gives the trailing edge a thickness you can build.
 reflexed camber line, XX % thick. For example `NACA 23012`, or the reflexed `NACA 23112`. Standard
 camber lines use P = 1 to 5 and reflexed ones P = 2 to 5, with the usual tabulated constants.
 
-**Custom**: set the airfoil to `custom` and paste the coordinates. Accepted formats:
+**Your own coordinates**: paste the text of a coordinate file into the airfoil field. (Scripts
+can also set the airfoil to `custom` and put the text in the matching `*_coordinates` field.)
+Accepted formats:
 
 - Selig (`.dat` files from the [UIUC airfoil database](https://m-selig.ae.illinois.edu/ads/coord_database.html)):
   trailing edge, then over the top to the leading edge, then back underneath.
 - Lednicer: a line with the two point counts, then each surface from the leading edge.
-- A single line of `x y x y …` numbers.
+- A single line of `x y x y …` numbers, with or without a name in front. This is what a `.dat`
+  file becomes when it is pasted into a one-line field.
+- Decimal commas (`0,5`) as well as points, when the text has no points at all.
 
-The first line that is not just numbers is taken as the airfoil's name. Coordinates that are not
+The first line that is not just numbers, or the words before the numbers on a single line, is
+taken as the airfoil's name. Coordinates whose upper and lower surfaces cross are refused. Coordinates that are not
 in chord units are shifted and scaled to a chord of 1. Each surface is resampled with a monotone
 cubic in √x, which keeps a round nose round. This also gives every section the same point layout,
 so different airfoils can blend into one another.
@@ -192,16 +222,18 @@ so different airfoils can blend into one another.
 2. Each section becomes a sketch on its own plane at Y = η·span: a fit-point spline around the
    airfoil, plus a line across the trailing edge when the trailing edge is open.
 3. `solid.loft` runs through the sections in order to make a new body.
-4. A winglet is a second loft, from the wing's tip sketch through the winglet sections, joined
+4. A double trapezoid lofts its inner panel first, then its outer panel from the break section,
+   joined onto the body.
+5. A winglet is another loft, from the wing's tip sketch through the winglet sections, joined
    onto the wing body.
-5. A rounded tip is a third loft, from the last sketch through the shrinking sections to the apex
+6. A rounded tip is another loft, from the last sketch through the shrinking sections to the apex
    point, also joined onto the body.
-6. With `mirror` on, `solid.mirror` reflects the body about XZ and joins the two halves.
+7. With `mirror` on, `solid.mirror` reflects the body about XZ and joins the two halves.
 
 All of this is one undo step. To change the wing, edit the features, or undo and run the entry
 again with new values.
 
-Not modelled: cranked (multi-panel) planforms, control surfaces and spars. You can model these afterwards with normal SolidCraft features, or build each panel with
+Not modelled: planforms with more than two panels, control surfaces and spars. You can model these afterwards with normal SolidCraft features, or build each panel with
 its own run.
 
 ## Command line
@@ -236,7 +268,8 @@ dialog would hide. So a script must:
 - give `mode`;
 - set `"winglet": true` before the `winglet_*` values count;
 - set `"tip": "rounded"` before `tip_length` counts;
-- set the airfoil to `custom` before its coordinates count.
+- set the airfoil to `custom` before its coordinates count, or put the coordinate text in the
+  airfoil field itself.
 
 An airfoil sketch uses `"mode": "airfoil"`, for example
 `{"mode": "airfoil", "airfoil": "NACA 4412", "chord": 80, "extrude": 250}`.
@@ -267,10 +300,11 @@ cargo install wasm-tools
 `cargo test` checks the maths:
 
 - NACA thickness and camber, and the continuity of the 5-digit camber lines
-- the Selig and Lednicer parsers, and resampling
+- the Selig and Lednicer parsers (also on one line, with a title or decimal commas), resampling,
+  and refusing coordinates whose surfaces cross
 - blending between airfoils
 - chord, sweep, dihedral and twist placement
-- planform area and mean aerodynamic chord
+- planform area and mean aerodynamic chord, for a double trapezoid too
 - the command sequence sent to the host
 - the dialog hints, and that `plugin.json` matches the fields the code reads
 
@@ -283,7 +317,8 @@ makes, after `plugin.check` has validated the manifest. It works out the expecte
 - the area of an elliptical planform
 - the length and volume of a rounded tip
 - winglet height, sweep and down-turned winglets
-- custom coordinates
+- custom coordinates, also pasted into the airfoil field on one line
+- a double trapezoid: volume, the outer panel's sweep and dihedral, and its area
 - that a saved design reopens
 
 ```bash

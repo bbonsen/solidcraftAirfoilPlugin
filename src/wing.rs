@@ -13,6 +13,16 @@ pub enum Planform {
     Trapezoidal,
     /// Chord follows an ellipse, c = c_tip + (c_root - c_tip) sqrt(1 - eta^2).
     Elliptical,
+    /// Two trapezoidal panels meeting at a break: the inner panel takes the wing's sweep and
+    /// dihedral, the outer panel its own.
+    Double {
+        /// Where the break is, as a fraction of the half span.
+        break_eta: f64,
+        /// Chord at the break divided by the root chord.
+        break_ratio: f64,
+        outer_sweep_deg: f64,
+        outer_dihedral_deg: f64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +99,20 @@ pub fn validate(p: &WingParams) -> Result<(), (String, String)> {
     if !(2..=50).contains(&p.sections) {
         return bad("sections", "must be 2 to 50".into());
     }
+    if let Planform::Double { break_eta, break_ratio, outer_sweep_deg, outer_dihedral_deg } = p.planform {
+        if !(0.05..=0.95).contains(&break_eta) {
+            return bad("break_position", "must be 5 to 95 % of the half span".into());
+        }
+        if !(break_ratio > 0.0 && break_ratio <= 10.0) {
+            return bad("break_taper", "must be above 0 and at most 10 (chord at the break / root chord)".into());
+        }
+        if !(outer_sweep_deg.abs() < 80.0) {
+            return bad("outer_sweep", "must be between -80 and 80 degrees".into());
+        }
+        if !(outer_dihedral_deg.abs() < 60.0) {
+            return bad("outer_dihedral", "must be between -60 and 60 degrees".into());
+        }
+    }
     // With dihedral the panel is sheared upward; a sweep and a dihedral this large would fold the
     // sections over each other only at absurd values, which the checks above already exclude.
     Ok(())
@@ -104,6 +128,35 @@ impl WingParams {
         match self.planform {
             Planform::Trapezoidal => cr + (ct - cr) * eta,
             Planform::Elliptical => ct + (cr - ct) * (1.0 - eta * eta).max(0.0).sqrt(),
+            Planform::Double { break_eta: b, break_ratio, .. } => {
+                let cb = cr * break_ratio;
+                if eta <= b {
+                    cr + (cb - cr) * eta / b
+                } else {
+                    cb + (ct - cb) * (eta - b) / (1.0 - b)
+                }
+            }
+        }
+    }
+
+    /// The break between the panels of a double trapezoid, as a fraction of the half span.
+    pub fn break_eta(&self) -> Option<f64> {
+        match self.planform {
+            Planform::Double { break_eta, .. } => Some(break_eta),
+            _ => None,
+        }
+    }
+
+    /// How far the sweep reference line and the dihedral have moved (x, z) at span position y.
+    fn offsets(&self, y: f64) -> (f64, f64) {
+        let (ts, td) = (self.sweep_deg.to_radians().tan(), self.dihedral_deg.to_radians().tan());
+        match self.planform {
+            Planform::Double { break_eta, outer_sweep_deg, outer_dihedral_deg, .. } if y > break_eta * self.span => {
+                let yb = break_eta * self.span;
+                let (os, od) = (outer_sweep_deg.to_radians().tan(), outer_dihedral_deg.to_radians().tan());
+                (yb * ts + (y - yb) * os, yb * td + (y - yb) * od)
+            }
+            _ => (y * ts, y * td),
         }
     }
 
@@ -111,8 +164,8 @@ impl WingParams {
     pub fn le_at(&self, eta: f64) -> (f64, f64) {
         let y = eta * self.span;
         let c = self.chord_at(eta);
-        let x_ref = self.sweep_ref * self.root_chord + y * self.sweep_deg.to_radians().tan();
-        (x_ref - self.sweep_ref * c, y * self.dihedral_deg.to_radians().tan())
+        let (dx, dz) = self.offsets(y);
+        (self.sweep_ref * self.root_chord + dx - self.sweep_ref * c, dz)
     }
 
     pub fn angle_at(&self, eta: f64) -> f64 {
@@ -123,11 +176,19 @@ impl WingParams {
     /// elliptical one, where the chord changes fastest.
     pub fn stations(&self) -> Vec<f64> {
         let n = self.sections;
+        if let Some(b) = self.break_eta() {
+            // Each panel gets its share of the sections, at least its two ends; the break is
+            // always a station.
+            let inner = (((n - 1) as f64 * b).round() as usize + 1).max(2);
+            let outer = (n + 1).saturating_sub(inner).max(2);
+            let run = |a: f64, z: f64, k: usize| (0..k).map(move |i| a + (z - a) * i as f64 / (k - 1) as f64);
+            return run(0.0, b, inner).chain(run(b, 1.0, outer).skip(1)).collect();
+        }
         (0..n)
             .map(|i| {
                 let s = i as f64 / (n - 1) as f64;
                 match self.planform {
-                    Planform::Trapezoidal => s,
+                    Planform::Trapezoidal | Planform::Double { .. } => s,
                     Planform::Elliptical => (s * std::f64::consts::FRAC_PI_2).sin(),
                 }
             })
@@ -171,46 +232,68 @@ pub struct Reference {
     /// (for an elliptical panel, root to tip).
     pub le_sweep_deg: f64,
     pub quarter_chord_sweep_deg: f64,
+    /// For a double trapezoid, its outer panel; the sweeps above are then the inner panel's.
+    pub outer: Option<OuterPanel>,
 }
 
 pub fn reference(p: &WingParams) -> Reference {
-    // Simpson's rule over one panel.
-    let n = 400;
-    let h = 1.0 / n as f64;
+    // Simpson's rule over each panel on its own, so a break's kink falls on a panel end.
+    let mut ends = vec![0.0];
+    ends.extend(p.break_eta());
+    ends.push(1.0);
     let (mut s, mut s_c2, mut s_y, mut s_x) = (0.0, 0.0, 0.0, 0.0);
-    for i in 0..=n {
-        let eta = i as f64 * h;
-        let w = if i == 0 || i == n { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 };
-        let c = p.chord_at(eta);
-        let (le_x, _) = p.le_at(eta);
-        s += w * c;
-        s_c2 += w * c * c;
-        s_y += w * c * eta * p.span;
-        s_x += w * c * le_x;
+    for w in ends.windows(2) {
+        let n = 400;
+        let h = (w[1] - w[0]) / n as f64;
+        let k = h * p.span / 3.0;
+        for i in 0..=n {
+            let eta = w[0] + i as f64 * h;
+            let wt = k * if i == 0 || i == n { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 };
+            let c = p.chord_at(eta);
+            let (le_x, _) = p.le_at(eta);
+            s += wt * c;
+            s_c2 += wt * c * c;
+            s_y += wt * c * eta * p.span;
+            s_x += wt * c * le_x;
+        }
     }
-    let k = h * p.span / 3.0;
-    let half_area = s * k;
-    let mac = s_c2 * k / half_area;
-    let mac_y = s_y * k / half_area;
-    let mac_le_x = s_x * k / half_area;
+    let half_area = s;
     let halves = if p.mirror { 2.0 } else { 1.0 };
     let span = p.span * halves;
     let area = half_area * halves;
-    let (tip_le, _) = p.le_at(1.0);
-    let ct = p.tip_chord();
-    let le_sweep = (tip_le / p.span).atan().to_degrees();
-    let qc = ((tip_le + 0.25 * ct - 0.25 * p.root_chord) / p.span).atan().to_degrees();
+    // Leading-edge and quarter-chord sweep of the straight lines between two span positions.
+    let sweeps = |a: f64, b: f64| {
+        let dy = (b - a) * p.span;
+        let (la, lb) = (p.le_at(a).0, p.le_at(b).0);
+        let (ca, cb) = (p.chord_at(a), p.chord_at(b));
+        (((lb - la) / dy).atan().to_degrees(), ((lb + 0.25 * cb - la - 0.25 * ca) / dy).atan().to_degrees())
+    };
+    let (le_sweep, qc) = sweeps(0.0, p.break_eta().unwrap_or(1.0));
+    let outer = p.break_eta().map(|b| {
+        let (le, qc) = sweeps(b, 1.0);
+        OuterPanel { break_chord: p.chord_at(b), break_y: b * p.span, le_sweep_deg: le, quarter_chord_sweep_deg: qc }
+    });
     Reference {
         span,
         area,
         aspect_ratio: span * span / area,
-        mac,
-        mac_y,
-        mac_le_x,
-        tip_chord: ct,
+        mac: s_c2 / half_area,
+        mac_y: s_y / half_area,
+        mac_le_x: s_x / half_area,
+        tip_chord: p.tip_chord(),
         le_sweep_deg: le_sweep,
         quarter_chord_sweep_deg: qc,
+        outer,
     }
+}
+
+/// The outer panel of a double trapezoid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OuterPanel {
+    pub break_chord: f64,
+    pub break_y: f64,
+    pub le_sweep_deg: f64,
+    pub quarter_chord_sweep_deg: f64,
 }
 
 #[cfg(test)]
@@ -253,6 +336,45 @@ mod tests {
         let m = reference(&WingParams { mirror: true, ..p });
         assert!(close(m.area, 2.0 * r.area, 1e-6) && close(m.span, 1000.0, 1e-9));
         assert!(close(m.aspect_ratio, 1000.0 * 1000.0 / m.area, 1e-9));
+    }
+
+    #[test]
+    fn double_trapezoid() {
+        let p = WingParams {
+            planform: Planform::Double { break_eta: 0.4, break_ratio: 0.9, outer_sweep_deg: 20.0, outer_dihedral_deg: 8.0 },
+            taper_ratio: 0.4,
+            dihedral_deg: 2.0,
+            sections: 6,
+            ..base()
+        };
+        assert!(validate(&p).is_ok());
+        // Chord: 200 at the root, 180 at the break (y = 200), 80 at the tip.
+        assert!(close(p.chord_at(0.4), 180.0, 1e-9) && close(p.chord_at(0.2), 190.0, 1e-9) && close(p.chord_at(0.7), 130.0, 1e-9));
+        let r = reference(&p);
+        assert!(close(r.area, 0.5 * (200.0 + 180.0) * 200.0 + 0.5 * (180.0 + 80.0) * 300.0, 1e-6), "{}", r.area);
+        // Straight quarter-chord lines on each side of the break, at their own sweep.
+        assert!(close(r.quarter_chord_sweep_deg, 0.0, 1e-9));
+        let o = r.outer.as_ref().unwrap();
+        assert!(close(o.quarter_chord_sweep_deg, 20.0, 1e-9) && close(o.break_chord, 180.0, 1e-9));
+        let qc = |eta: f64| p.le_at(eta).0 + 0.25 * p.chord_at(eta);
+        assert!(close(qc(0.4), qc(0.0), 1e-9));
+        assert!(close(qc(1.0) - qc(0.4), 300.0 * 20f64.to_radians().tan(), 1e-9));
+        // Dihedral: 2° inboard, 8° outboard.
+        let z_b = 200.0 * 2f64.to_radians().tan();
+        assert!(close(p.le_at(0.4).1, z_b, 1e-9));
+        assert!(close(p.le_at(1.0).1, z_b + 300.0 * 8f64.to_radians().tan(), 1e-9));
+        // The break is a station, and each panel has at least its two ends.
+        let st = p.stations();
+        assert!(st.iter().any(|&e| e == 0.4) && st[0] == 0.0 && *st.last().unwrap() == 1.0);
+        assert!(st.windows(2).all(|w| w[1] > w[0]));
+        for (b, n) in [(0.05, 2), (0.95, 2), (0.5, 50)] {
+            let q = WingParams { planform: Planform::Double { break_eta: b, break_ratio: 1.0, outer_sweep_deg: 0.0, outer_dihedral_deg: 0.0 }, sections: n, ..base() };
+            let st = q.stations();
+            let i = st.iter().position(|&e| e == b).unwrap();
+            assert!(i >= 1 && i + 1 < st.len(), "{b} {n} {st:?}");
+        }
+        let bad = WingParams { planform: Planform::Double { break_eta: 0.99, break_ratio: 1.0, outer_sweep_deg: 0.0, outer_dihedral_deg: 0.0 }, ..base() };
+        assert_eq!(validate(&bad).unwrap_err().0, "break_position");
     }
 
     #[test]

@@ -172,29 +172,67 @@ pub fn generate(src: &Source, name: &str, n: usize) -> Result<Airfoil, String> {
 /// list. Header lines and lines that are not exactly two numbers are skipped. A text with all
 /// coordinates on one line is read as x y pairs.
 pub fn parse_coordinates(text: &str) -> Result<Vec<[f64; 2]>, String> {
+    parse_dat(text).map(|(_, pairs)| pairs)
+}
+
+/// A number token: `1.0`, `-0.5e-3`; with decimal commas (`0,5`) when the text has no points.
+fn number(token: &str, decimal_comma: bool) -> Option<f64> {
+    let t = if decimal_comma { token.replace(',', ".") } else { token.to_owned() };
+    t.parse::<f64>().ok().filter(|f| f.is_finite())
+}
+
+/// Whether a value typed in an airfoil name field is really pasted coordinates.
+pub fn looks_like_coordinates(text: &str) -> bool {
+    let comma = !text.contains('.');
+    text.split(|c: char| c.is_whitespace() || c == ';' || (!comma && c == ',')).filter(|t| number(t, comma).is_some()).count() >= 14
+}
+
+/// The title (if any) and the x y pairs of a .dat text. The text may have lost its line breaks
+/// (pasted into a one-line field): then the title is whatever comes before the numbers.
+fn parse_dat(text: &str) -> Result<(Option<String>, Vec<[f64; 2]>), String> {
+    // Decimal commas: a text with commas and no points at all.
+    let comma = !text.contains('.') && text.contains(',');
+    let split = |line: &str| -> Vec<String> {
+        line.split(|c: char| c.is_whitespace() || c == ';' || (!comma && c == ','))
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
     let nums = |line: &str| -> Option<Vec<f64>> {
-        let v: Vec<&str> = line.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|s| !s.is_empty()).collect();
+        let v = split(line);
         if v.is_empty() {
             return None;
         }
-        v.iter().map(|s| s.parse::<f64>().ok().filter(|f| f.is_finite())).collect()
+        v.iter().map(|s| number(s, comma)).collect()
     };
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let mut pairs: Vec<[f64; 2]> = Vec::new();
+    let mut title: Option<String> = None;
     if lines.len() <= 2 {
-        // One line of numbers (a pasted single-line list), possibly after a title line.
-        if let Some(v) = lines.iter().rev().find_map(|l| nums(l).filter(|v| v.len() >= 6)) {
-            if v.len() % 2 != 0 {
-                return Err("coordinates must come in x y pairs".into());
-            }
+        // Everything on one line (or a title line and one line of numbers): the numbers are the
+        // longest run of number tokens at the end; anything before them is the title.
+        let tokens: Vec<String> = lines.iter().flat_map(|l| split(l)).collect();
+        let first_num = tokens.iter().rposition(|t| number(t, comma).is_none()).map_or(0, |i| i + 1);
+        let mut start = first_num;
+        if (tokens.len() - start) % 2 != 0 && start < tokens.len() {
+            // An odd count: the first number belongs to the title (`NACA 2412 1.0 0.0 ...`).
+            start += 1;
+        }
+        let v: Vec<f64> = tokens[start..].iter().filter_map(|t| number(t, comma)).collect();
+        if v.len() >= 6 {
             pairs = v.chunks(2).map(|c| [c[0], c[1]]).collect();
+        }
+        let t = tokens[..start].join(" ");
+        if !t.is_empty() {
+            title = Some(t);
         }
     } else {
         for l in &lines {
-            if let Some(v) = nums(l) {
-                if v.len() == 2 {
-                    pairs.push([v[0], v[1]]);
-                }
+            match nums(l) {
+                Some(v) if v.len() == 2 => pairs.push([v[0], v[1]]),
+                Some(_) => {}
+                None if title.is_none() && pairs.is_empty() => title = Some(l.trim().to_owned()),
+                None => {}
             }
         }
     }
@@ -220,7 +258,7 @@ pub fn parse_coordinates(text: &str) -> Result<Vec<[f64; 2]>, String> {
     if pairs.len() < 7 {
         return Err(format!("only {} coordinate points; an airfoil needs at least 7", pairs.len()));
     }
-    Ok(pairs)
+    Ok((title, pairs))
 }
 
 /// Monotone (Fritsch-Carlson) cubic interpolation through (xs, ys), xs strictly increasing.
@@ -298,6 +336,10 @@ fn resample_surface(surface: &[[f64; 2]], xs: &[f64]) -> Result<Vec<[f64; 2]>, S
     Ok(xs.iter().map(|&x| [x, f.eval(x.sqrt())]).collect())
 }
 
+/// How far (in chord units) the lower surface may stray above the upper before it counts as a
+/// crossing: resampling noise at a sharp edge stays well inside it.
+const CROSS_TOL: f64 = 1e-4;
+
 fn from_points(pts: &[[f64; 2]], name: &str, xs: &[f64]) -> Result<Airfoil, String> {
     // Data that is already in chord units (as in the UIUC database) is kept as it is: a cambered
     // airfoil's nose reaches slightly ahead of its nominal leading edge (0, 0), and moving the
@@ -335,6 +377,14 @@ fn from_points(pts: &[[f64; 2]], name: &str, xs: &[f64]) -> Result<Airfoil, Stri
     let n = xs.len();
     if upper[n - 1][1] < lower[n - 1][1] {
         return Err("the surfaces cross at the trailing edge; check the coordinate order".into());
+    }
+    // The surfaces must not cross along the chord either, or the outline intersects itself.
+    // A sharp leading or trailing edge, where they meet, is fine.
+    if let Some(i) = (1..n - 1).find(|&i| upper[i][1] - lower[i][1] < -CROSS_TOL) {
+        return Err(format!(
+            "the upper and lower surfaces cross near x/c = {:.2}; check the coordinates",
+            0.5 * (upper[i][0] + lower[i][0])
+        ));
     }
     Ok(normalise(Airfoil { name: name.to_owned(), upper, lower }))
 }
@@ -448,9 +498,11 @@ pub struct Properties {
 /// Resolve an airfoil parameter: a NACA designation, or `custom` with coordinates text.
 pub fn resolve(designation: &str, coordinates: &str, n: usize) -> Result<Airfoil, String> {
     let d = designation.trim();
-    if d.eq_ignore_ascii_case("custom") || (d.is_empty() && !coordinates.trim().is_empty()) {
-        let pts = parse_coordinates(coordinates)?;
-        let name = coordinates.lines().map(str::trim).find(|l| !l.is_empty() && l.split_whitespace().any(|w| w.parse::<f64>().is_err())).unwrap_or("custom").to_owned();
+    // A .dat pasted straight into the airfoil field counts as custom coordinates.
+    let pasted = looks_like_coordinates(d);
+    if pasted || d.eq_ignore_ascii_case("custom") || (d.is_empty() && !coordinates.trim().is_empty()) {
+        let (title, pts) = parse_dat(if pasted { designation } else { coordinates })?;
+        let name = title.unwrap_or_else(|| "custom".into());
         return generate(&Source::Points(pts), &name, n);
     }
     let src = parse_designation(d)?;
@@ -617,5 +669,54 @@ mod tests {
         let m = a.lerp(&b, 0.5);
         assert!(close(m.properties().max_thickness, 0.09, 1e-3));
         assert_eq!(a.lerp(&b, 0.0), a);
+    }
+
+    /// NACA 2412 written out as a Selig .dat with CRLF line ends, as many .dat files are.
+    fn selig_dat(title: &str) -> String {
+        let a = resolve("NACA 2412", "", 40).unwrap();
+        let mut out = format!("{title}\r\n");
+        for p in a.upper.iter().rev().chain(a.lower.iter().skip(1)) {
+            out += &format!("{:.5}    {:.5}\r\n", p[0], p[1]);
+        }
+        out
+    }
+
+    #[test]
+    fn pasted_dat_in_any_shape() {
+        let dat = selig_dat("MY FOIL 24");
+        let want = resolve("custom", &dat, 40).unwrap();
+        assert_eq!(want.name, "MY FOIL 24");
+        assert!(close(want.properties().max_thickness, 0.12, 2e-3));
+        // A one-line field turns the line breaks into spaces, or drops them.
+        for flat in [dat.replace("\r\n", " "), dat.replace("\r\n", "  ").replace("    ", "\t")] {
+            let a = resolve("custom", &flat, 40).unwrap();
+            assert_eq!(a.name, "MY FOIL 24", "{flat:.40}");
+            assert!(close(a.properties().max_thickness, want.properties().max_thickness, 1e-9));
+        }
+        // Pasted straight into the airfoil field, with or without line breaks.
+        for text in [dat.clone(), dat.replace("\r\n", " ")] {
+            assert!(looks_like_coordinates(&text));
+            let a = resolve(&text, "", 40).unwrap();
+            assert_eq!(a.name, "MY FOIL 24");
+        }
+        assert!(!looks_like_coordinates("NACA 2412") && !looks_like_coordinates("custom"));
+        // A title that ends in a number, on the same line as the coordinates.
+        let numbered = selig_dat("NACA 2412").replace("\r\n", " ");
+        assert_eq!(resolve(&numbered, "", 40).unwrap().name, "NACA 2412");
+        // Decimal commas.
+        let comma = dat.replace('.', ",");
+        let a = resolve("custom", &comma, 40).unwrap();
+        assert!(close(a.properties().max_thickness, want.properties().max_thickness, 1e-9));
+    }
+
+    #[test]
+    fn crossing_surfaces_are_refused() {
+        // Valid trailing-edge gap, but the surfaces swap places around mid-chord.
+        let crossed = "1 0.01\n0.75 0.09\n0.5 -0.02\n0.25 0.09\n0 0\n0.25 -0.08\n0.5 0.02\n0.75 -0.08\n1 -0.01";
+        let e = resolve("custom", crossed, 31).unwrap_err();
+        assert!(e.contains("cross near x/c"), "{e}");
+        // A sharp trailing edge, where the surfaces meet, is fine.
+        let sharp = "1 0\n0.75 0.03\n0.5 0.05\n0.25 0.06\n0.1 0.04\n0 0\n0.1 -0.03\n0.25 -0.04\n0.5 -0.03\n0.75 -0.02\n1 0";
+        assert!(resolve("custom", sharp, 31).is_ok());
     }
 }
