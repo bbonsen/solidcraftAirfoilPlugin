@@ -238,33 +238,42 @@ fn parse_dat(text: &str) -> Result<(Option<String>, Vec<[f64; 2]>), String> {
     let mut title: Option<String> = None;
     if lines.len() <= 2 {
         // Everything on one line (or a title line and one line of numbers): the numbers are the
-        // longest run of number tokens at the end; anything before them is the title. A title on
-        // a line of its own is kept whole, even when it ends in numbers.
-        let (head, body) = match lines.as_slice() {
-            [t, rest @ ..] if !rest.is_empty() && nums(t).is_none() => (Some(t.trim()), rest),
-            all => (None, all),
+        // longest run of number tokens at the end; anything before them is the title.
+        let run = |body: &[&str], titled: bool| -> (Vec<String>, usize) {
+            let tokens: Vec<String> = body.iter().flat_map(|l| split(l)).collect();
+            let first_num = tokens.iter().rposition(|t| number(t, comma).is_none()).map_or(0, |i| i + 1);
+            let mut start = first_num;
+            if (tokens.len() - start) % 2 != 0 && start < tokens.len() {
+                // An odd count: the first number belongs to the title (`NACA 2412 1.0 0.0 ...`).
+                start += 1;
+            }
+            let values = |from: usize| -> Vec<f64> { tokens[from..].iter().filter_map(|t| number(t, comma)).collect() };
+            if !titled {
+                // A flattened title may end in a pair of whole numbers (`MY FOIL 12 24`) that looks
+                // like a Lednicer counts line. Take it as the title's when the counts do not fit the
+                // data and the numbers after it form a Selig contour on their own.
+                let mut s = start;
+                while lednicer_counts(&values(s)).is_some() && !fits_lednicer(&values(s)) && s + 2 < tokens.len() {
+                    s += 2;
+                }
+                let v = values(s);
+                if s != start && (fits_lednicer(&v) || (lednicer_counts(&v).is_none() && selig_like(&v))) {
+                    start = s;
+                }
+            }
+            (tokens, start)
         };
-        let tokens: Vec<String> = body.iter().flat_map(|l| split(l)).collect();
-        let first_num = tokens.iter().rposition(|t| number(t, comma).is_none()).map_or(0, |i| i + 1);
-        let mut start = first_num;
-        if (tokens.len() - start) % 2 != 0 && start < tokens.len() {
-            // An odd count: the first number belongs to the title (`NACA 2412 1.0 0.0 ...`).
-            start += 1;
-        }
+        // A title on a line of its own is kept whole, even when it ends in numbers. But a first
+        // line may also hold the title and the first coordinate pairs (a profile wrapped onto a
+        // second line): then read both lines as one.
+        let merged = run(&lines, false);
+        let (head, (tokens, start)) = match lines.as_slice() {
+            [t, rest @ ..] if !rest.is_empty() && nums(t).is_none() && merged.1 >= split(t).len() => {
+                (Some(t.trim()), run(rest, true))
+            }
+            _ => (None, merged),
+        };
         let values = |from: usize| -> Vec<f64> { tokens[from..].iter().filter_map(|t| number(t, comma)).collect() };
-        if head.is_none() {
-            // A flattened title may end in a pair of whole numbers (`MY FOIL 12 24`) that looks
-            // like a Lednicer counts line. Take it as the title's when the counts do not fit the
-            // data and the numbers after it form a Selig contour on their own.
-            let mut s = start;
-            while lednicer_counts(&values(s)).is_some() && !fits_lednicer(&values(s)) && s + 2 < tokens.len() {
-                s += 2;
-            }
-            let v = values(s);
-            if s != start && (fits_lednicer(&v) || (lednicer_counts(&v).is_none() && selig_like(&v))) {
-                start = s;
-            }
-        }
         let v = values(start);
         if v.len() >= 6 {
             pairs = v.chunks(2).map(|c| [c[0], c[1]]).collect();
@@ -770,6 +779,16 @@ mod tests {
             assert_eq!(a.name, "MY FOIL 12 24");
             assert_eq!(a, want);
             assert_eq!(resolve(&text, "", 31).unwrap().name, "MY FOIL 12 24");
+        }
+        // A flattened profile that wraps onto a second line: the title and the first pairs share
+        // line one, and those pairs must not be dropped with the title (#9).
+        let pairs: Vec<&str> = body.lines().collect();
+        for title in ["MY FOIL", "MY FOIL 12 24"] {
+            let wrapped = format!("{title} {}\n{}", pairs[..3].join(" "), pairs[3..].join(" "));
+            let a = resolve("custom", &wrapped, 31).unwrap_or_else(|e| panic!("{e}: {wrapped}"));
+            assert_eq!(a.name, title);
+            assert_eq!((&a.upper, &a.lower), (&want.upper, &want.lower), "{wrapped}");
+            assert_eq!(resolve(&wrapped, "", 31).unwrap().name, title);
         }
         // A full profile with such a title, flattened.
         let full = selig_dat("MY FOIL 12 24").replace("\r\n", " ");
