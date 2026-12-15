@@ -1,5 +1,7 @@
 # Airfoils & Wings for SolidCraft
 
+![Airfoil Design, a SolidCraft plugin: swept wing with winglets, elliptical, double trapezoid, forward-swept wing and an airfoil section](docs/banner.png)
+
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) plugin for designing airfoils and wings.
 Pick an airfoil for the root and one for the tip, then set the span, chord, taper, sweep (forward
 or back), dihedral and twist. You can also add a winglet and a rounded tip. The plugin draws one
