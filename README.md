@@ -112,7 +112,7 @@ XZ. All lengths are in mm and all angles in degrees.
 | `outer_sweep` | 0 | Double trapezoid: sweep of the outer panel, measured at the same chord position as `sweep` |
 | `outer_dihedral` | 0 | Double trapezoid: dihedral of the outer panel (polyhedral) |
 | `mirror` | false | Mirror the panel about the XZ plane and join both halves into one body |
-| `sections` | 5 (elliptical: 12) | Number of sections lofted through, root and tip included, 2 to 50 |
+| `sections` | 5 (elliptical: 12) | Number of sections lofted through, root and tip included, 2 to 50. A double trapezoid needs at least 3 (root, break and tip); the break is one of them |
 | `points_per_side` | 30 | Points per airfoil surface, cosine-spaced, 8 to 150 |
 | `te_thickness` | 0.2 | Minimum trailing-edge thickness, in % of chord. A sharp trailing edge is opened to this, and 0 keeps it sharp |
 | `root_coordinates`, `tip_coordinates` | | Coordinate text, used when the matching airfoil is `custom`. Kept for scripts written for 0.2.0; pasting into the airfoil field does the same |

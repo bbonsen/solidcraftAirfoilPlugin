@@ -100,6 +100,9 @@ pub fn validate(p: &WingParams) -> Result<(), (String, String)> {
         return bad("sections", "must be 2 to 50".into());
     }
     if let Planform::Double { break_eta, break_ratio, outer_sweep_deg, outer_dihedral_deg } = p.planform {
+        if p.sections < 3 {
+            return bad("sections", "must be at least 3 for a double trapezoid: root, break and tip".into());
+        }
         if !(0.05..=0.95).contains(&break_eta) {
             return bad("break_position", "must be 5 to 95 % of the half span".into());
         }
@@ -178,10 +181,11 @@ impl WingParams {
         let n = self.sections;
         if let Some(b) = self.break_eta() {
             // Each panel gets its share of the sections, at least its two ends; the break is
-            // always a station.
-            let inner = (((n - 1) as f64 * b).round() as usize + 1).max(2);
+            // always a station and is shared, so the panels together give exactly `n`.
+            let inner = (((n - 1) as f64 * b).round() as usize + 1).clamp(2, n.max(3) - 1);
             let outer = (n + 1).saturating_sub(inner).max(2);
-            let run = |a: f64, z: f64, k: usize| (0..k).map(move |i| a + (z - a) * i as f64 / (k - 1) as f64);
+            // Each panel's end stations exactly at its ends, so the break is exactly `b`.
+            let run = |a: f64, z: f64, k: usize| (0..k).map(move |i| if i + 1 == k { z } else { a + (z - a) * i as f64 / (k - 1) as f64 });
             return run(0.0, b, inner).chain(run(b, 1.0, outer).skip(1)).collect();
         }
         (0..n)
@@ -367,12 +371,21 @@ mod tests {
         let st = p.stations();
         assert!(st.iter().any(|&e| e == 0.4) && st[0] == 0.0 && *st.last().unwrap() == 1.0);
         assert!(st.windows(2).all(|w| w[1] > w[0]));
-        for (b, n) in [(0.05, 2), (0.95, 2), (0.5, 50)] {
-            let q = WingParams { planform: Planform::Double { break_eta: b, break_ratio: 1.0, outer_sweep_deg: 0.0, outer_dihedral_deg: 0.0 }, sections: n, ..base() };
+        // Exactly `sections` stations, the shared break included, however far out the break is.
+        let double = |b: f64, n: usize| WingParams { planform: Planform::Double { break_eta: b, break_ratio: 1.0, outer_sweep_deg: 0.0, outer_dihedral_deg: 0.0 }, sections: n, ..base() };
+        for (b, n) in [(0.05, 3), (0.95, 3), (0.05, 5), (0.95, 5), (0.5, 5), (0.5, 4), (0.5, 50), (0.4, 50)] {
+            let q = double(b, n);
+            assert!(validate(&q).is_ok());
             let st = q.stations();
-            let i = st.iter().position(|&e| e == b).unwrap();
+            assert_eq!(st.len(), n, "{b} {n} {st:?}");
+            assert!(st.windows(2).all(|w| w[1] > w[0]), "{b} {n} {st:?}");
+            let i = st.iter().position(|&e| e == b).unwrap_or_else(|| panic!("{b} {n} {st:?}"));
             assert!(i >= 1 && i + 1 < st.len(), "{b} {n} {st:?}");
         }
+        // An even split puts the break in the middle.
+        assert_eq!(double(0.5, 5).stations(), vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+        // Root, break and tip are the least a double trapezoid needs.
+        assert_eq!(validate(&double(0.5, 2)).unwrap_err().0, "sections");
         let bad = WingParams { planform: Planform::Double { break_eta: 0.99, break_ratio: 1.0, outer_sweep_deg: 0.0, outer_dihedral_deg: 0.0 }, ..base() };
         assert_eq!(validate(&bad).unwrap_err().0, "break_position");
     }
