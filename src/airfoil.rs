@@ -175,16 +175,56 @@ pub fn parse_coordinates(text: &str) -> Result<Vec<[f64; 2]>, String> {
     parse_dat(text).map(|(_, pairs)| pairs)
 }
 
-/// A number token: `1.0`, `-0.5e-3`; with decimal commas (`0,5`) when the text has no points.
-fn number(token: &str, decimal_comma: bool) -> Option<f64> {
-    let t = if decimal_comma { token.replace(',', ".") } else { token.to_owned() };
+/// How a comma in coordinate text is read.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Comma {
+    /// A separator between numbers, as in 0.2.0: `1.0,0.0` or `1,1e-2`.
+    Separator,
+    /// A decimal comma: `0,5`.
+    Decimal,
+}
+
+/// A number token: `1.0`, `-0.5e-3`; or `0,5` when commas are decimal commas.
+fn number(token: &str, comma: Comma) -> Option<f64> {
+    let t = match comma {
+        Comma::Separator => token.to_owned(),
+        // A point among decimal commas is text (a title such as `v1.2`), not a number.
+        Comma::Decimal if token.contains('.') => return None,
+        Comma::Decimal => token.replace(',', "."),
+    };
     t.parse::<f64>().ok().filter(|f| f.is_finite())
+}
+
+/// The tokens of a text: split at white space and semicolons, and at commas that separate.
+fn tokens(text: &str, comma: Comma) -> Vec<&str> {
+    text.split(|c: char| c.is_whitespace() || c == ';' || (comma == Comma::Separator && c == ','))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// The two ways to read commas, the likelier first. Only the coordinates (the run of number
+/// words at the end of the text) decide, so punctuation in a title does not. Commas are decimal
+/// commas when every word of that run is one decimal-comma number and some of them have a comma;
+/// otherwise they separate numbers, as they did in 0.2.0 (`1,1e-2 75e-2,3e-2`).
+fn comma_readings(text: &str) -> [Comma; 2] {
+    let words = tokens(text, Comma::Decimal);
+    let run = |ok: &dyn Fn(&str) -> bool| words.iter().rev().take_while(|w| ok(w)).count();
+    let separated = run(&|w| {
+        let t = tokens(w, Comma::Separator);
+        !t.is_empty() && t.iter().all(|t| number(t, Comma::Separator).is_some())
+    });
+    let decimal = run(&|w| number(w, Comma::Decimal).is_some());
+    let has_comma = words[words.len() - decimal..].iter().any(|w| w.contains(','));
+    if decimal >= 6 && decimal == separated && has_comma {
+        [Comma::Decimal, Comma::Separator]
+    } else {
+        [Comma::Separator, Comma::Decimal]
+    }
 }
 
 /// Whether a value typed in an airfoil name field is really pasted coordinates.
 pub fn looks_like_coordinates(text: &str) -> bool {
-    let comma = !text.contains('.');
-    text.split(|c: char| c.is_whitespace() || c == ';' || (!comma && c == ',')).filter(|t| number(t, comma).is_some()).count() >= 14
+    [Comma::Separator, Comma::Decimal].into_iter().any(|c| tokens(text, c).iter().filter(|t| number(t, c).is_some()).count() >= 14)
 }
 
 /// The surface point counts, if the first two numbers can be a Lednicer counts line.
@@ -216,16 +256,18 @@ fn selig_like(v: &[f64]) -> bool {
 }
 
 /// The title (if any) and the x y pairs of a .dat text. The text may have lost its line breaks
-/// (pasted into a one-line field): then the title is whatever comes before the numbers.
+/// (pasted into a one-line field): then the title is whatever comes before the numbers. Commas
+/// are read the likelier way first (see [`comma_readings`]), and the other way if that fails.
 fn parse_dat(text: &str) -> Result<(Option<String>, Vec<[f64; 2]>), String> {
-    // Decimal commas: a text with commas and no points at all.
-    let comma = !text.contains('.') && text.contains(',');
-    let split = |line: &str| -> Vec<String> {
-        line.split(|c: char| c.is_whitespace() || c == ';' || (!comma && c == ','))
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
+    let [likely, other] = comma_readings(text);
+    match parse_dat_as(text, likely) {
+        Err(e) if text.contains(',') => parse_dat_as(text, other).map_err(|_| e),
+        r => r,
+    }
+}
+
+fn parse_dat_as(text: &str, comma: Comma) -> Result<(Option<String>, Vec<[f64; 2]>), String> {
+    let split = |line: &'_ str| -> Vec<String> { tokens(line, comma).into_iter().map(str::to_owned).collect() };
     let nums = |line: &str| -> Option<Vec<f64>> {
         let v = split(line);
         if v.is_empty() {
@@ -809,6 +851,58 @@ mod tests {
         // A Lednicer file whose counts are wrong is still reported as such.
         let bad = format!("NACA 2412 {led}").replacen(&format!("{}.", a.upper.len()), "50.", 1);
         assert!(resolve("custom", &bad, 40).unwrap_err().contains("Lednicer"));
+    }
+
+    #[test]
+    fn comma_separators_with_exponents_still_read() {
+        // A complete Selig profile whose rows are `x,y` in exponent notation, with no point
+        // anywhere: 0.2.0 read the commas as separators, and so must the decimal-comma detection.
+        let a = resolve("NACA 2412", "", 40).unwrap();
+        let e = |v: f64| format!("{}e-5", (v * 1e5).round() as i64);
+        let rows: Vec<String> = a.upper.iter().rev().chain(a.lower.iter().skip(1)).map(|p| format!("{},{}", e(p[0]), e(p[1]))).collect();
+        let n = rows.len();
+        let dat = format!("MY FOIL\n{}\n", rows.join("\n"));
+        assert!(!dat.contains('.'));
+        assert_eq!(parse_coordinates(&dat).unwrap().len(), n);
+        let want = resolve("custom", &dat, 40).unwrap();
+        assert!(close(want.properties().max_thickness, 0.12, 2e-3));
+        // Flattened by a one-line field, and pasted straight into the airfoil field.
+        let flat = dat.replace('\n', " ");
+        assert_eq!(parse_coordinates(&flat).unwrap().len(), n);
+        assert!(looks_like_coordinates(&flat));
+        let b = resolve(&flat, "", 40).unwrap();
+        assert_eq!(b.name, "MY FOIL");
+        assert!(close(b.properties().max_thickness, want.properties().max_thickness, 1e-9));
+        // A comma in the title does not change how the rows are read...
+        let titled = dat.replace("MY FOIL", "MY FOIL, rev 2");
+        assert_eq!(resolve("custom", &titled, 40).unwrap().name, "MY FOIL, rev 2");
+        // ...and neither does a point in the title of a decimal-comma file.
+        let decimal = selig_dat("FOIL v1.2").replace('.', ",").replace("FOIL v1,2", "FOIL v1.2");
+        let d = resolve("custom", &decimal, 40).unwrap();
+        assert_eq!(d.name, "FOIL v1.2");
+        assert!(close(d.properties().max_thickness, want.properties().max_thickness, 2e-3));
+    }
+
+    #[test]
+    fn comma_rules_and_flattened_titles_together() {
+        // The comma rule (#3) and the flattened-title rules (#4, #9) on the same text.
+        let body = "1 0.001\n0.75 0.04\n0.5 0.06\n0.25 0.06\n0 0\n0.25 -0.04\n0.5 -0.03\n0.75 -0.02\n1 -0.001";
+        let want = resolve("custom", &format!("MY FOIL\n{body}\n"), 31).unwrap();
+        let rows: Vec<String> = body.lines().map(str::to_owned).collect();
+        let commas: Vec<String> = rows.iter().map(|l| l.replace(' ', ",")).collect();
+        let cases = [
+            ("MY FOIL 12 24", format!("MY FOIL 12 24 {}", rows.join(" ")).replace('.', ",")),
+            ("MY FOIL", format!("MY FOIL {}\n{}", rows[..3].join(" "), rows[3..].join(" ")).replace('.', ",")),
+            ("MY FOIL 12 24", format!("MY FOIL 12 24 {}", commas.join(" "))),
+            ("MY FOIL", format!("MY FOIL {}\n{}", commas[..3].join(" "), commas[3..].join(" "))),
+        ];
+        for (name, text) in cases {
+            for a in [resolve("custom", &text, 31), resolve(&text, "", 31)] {
+                let a = a.unwrap_or_else(|e| panic!("{e}: {text}"));
+                assert_eq!(a.name, name, "{text}");
+                assert_eq!((&a.upper, &a.lower), (&want.upper, &want.lower), "{text}");
+            }
+        }
     }
 
     #[test]
