@@ -333,8 +333,23 @@ SOLIDCRAFT_CLI=/path/to/solidcraft-cli python3 tests/cli_test.py
 
 ## Releases
 
-Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`. It tests and builds the
-plugin, then attaches `solidcraft-airfoil-0.1.0.zip` and its `.sha256` to a GitHub release. The
+`.github/workflows/release.yml` tests and builds the plugin, then publishes
+`solidcraft-airfoil-<version>.zip` and its `.sha256` as a GitHub release. There are two ways to
+start it.
+
+**From the Actions tab** (no terminal needed): open **Actions**, choose **release**, then
+**Run workflow** on `main`. It has these options:
+
+- **Version**: leave it empty to release the version already in `Cargo.toml` and `plugin.json`.
+  Type a new one, such as `0.3.1`, to bump both files and the README download link. The bump is
+  committed to `main` as "Release 0.3.1" before the release is made.
+- **Release notes**: optional text above the list of merged pull requests that GitHub adds.
+- **Pre-release**: marks the release as a pre-release.
+
+The run refuses a version that is already tagged. Nothing is committed, tagged or published
+unless the tests and the build pass.
+
+**With a tag**: push a tag such as `v0.3.0`, or publish a release with a new tag on GitHub. The
 version in `Cargo.toml` and in `plugin.json` must match the tag.
 
 ## License

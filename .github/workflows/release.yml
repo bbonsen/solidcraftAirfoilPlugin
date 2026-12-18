@@ -1,43 +1,153 @@
 name: release
+
+# Two ways to make a release:
+#
+# - From the Actions tab: choose "release", then "Run workflow". Leave the version empty to
+#   release the version already in Cargo.toml and plugin.json, or type a new one (for example
+#   0.3.1) to bump both files, and the README download link, in a commit on the branch first.
+#   The run tests and builds the plugin, then creates the tag and the release with the zip.
+# - By pushing a tag (`git tag v0.3.0 && git push origin v0.3.0`) or publishing a release on
+#   GitHub: the tag has to match the version in the files; the zip is attached to the release.
+#
+# Nothing is committed, tagged or published unless the tests and the build pass.
+
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 0.3.1. Empty: the version in Cargo.toml and plugin.json"
+        required: false
+        default: ""
+      notes:
+        description: "Release notes (optional; the merged pull requests are listed below them)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark as a pre-release"
+        type: boolean
+        default: false
+
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check the tag matches the version
+
+      - name: Work out the version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          ver="${GITHUB_REF_NAME#v}"
           cargo_ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           json_ver=$(python3 -c 'import json;print(json.load(open("plugin.json"))["version"])')
-          [ "$ver" = "$cargo_ver" ] && [ "$ver" = "$json_ver" ] || { echo "tag $ver, Cargo.toml $cargo_ver, plugin.json $json_ver"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF_TYPE" != "branch" ]; then
+              echo "::error::Run this workflow on a branch (normally main), not on a tag."; exit 1
+            fi
+            ver="${INPUT_VERSION#v}"
+            ver="${ver:-$cargo_ver}"
+            if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::'$ver' is not a version like 1.2.3"; exit 1
+            fi
+            if [ "$cargo_ver" != "$json_ver" ]; then
+              echo "::error::Cargo.toml says $cargo_ver but plugin.json says $json_ver; fix one first"; exit 1
+            fi
+            git fetch --tags --quiet
+            if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null; then
+              echo "::error::Tag v$ver already exists. Type a new version to bump to."; exit 1
+            fi
+            echo "BUMP=$([ "$ver" != "$cargo_ver" ] && echo yes || echo no)" >> "$GITHUB_ENV"
+          else
+            ver="${GITHUB_REF_NAME#v}"
+            if [ "$ver" != "$cargo_ver" ] || [ "$ver" != "$json_ver" ]; then
+              echo "::error::Tag v$ver, but Cargo.toml says $cargo_ver and plugin.json $json_ver"; exit 1
+            fi
+            echo "BUMP=no" >> "$GITHUB_ENV"
+          fi
           echo "VERSION=$ver" >> "$GITHUB_ENV"
+          echo "TAG=v$ver" >> "$GITHUB_ENV"
+          echo "Releasing $ver"
+
+      - name: Bump the version in the files
+        if: env.BUMP == 'yes'
+        run: |
+          old=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          sed -i "0,/^version = \"$old\"/s//version = \"$VERSION\"/" Cargo.toml
+          python3 - <<'EOF'
+          import json, os, re
+          new = os.environ["VERSION"]
+          p = "plugin.json"
+          text = open(p, encoding="utf-8").read()
+          text, n = re.subn(r'("version"\s*:\s*")[^"]+(")', lambda m: m.group(1) + new + m.group(2), text, count=1)
+          assert n == 1, "no version in plugin.json"
+          assert json.loads(text)["version"] == new
+          open(p, "w", encoding="utf-8").write(text)
+          # The README's direct download link names the version twice: in the tag and the file name.
+          r = "README.md"
+          text = open(r, encoding="utf-8").read()
+          text = re.sub(r"releases/download/v[^/\s)]+/solidcraft-airfoil-[^/\s)]+?\.zip",
+                        f"releases/download/v{new}/solidcraft-airfoil-{new}.zip", text)
+          text = re.sub(r"\[solidcraft-airfoil-[0-9][^\]]*?\.zip\]", f"[solidcraft-airfoil-{new}.zip]", text)
+          open(r, "w", encoding="utf-8").write(text)
+          EOF
+          git diff --stat
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-tools
+
+      # Also brings Cargo.lock up to date with a bumped version.
       - run: cargo test
       - run: ./build.sh
+      - name: Check the package
+        run: |
+          wasm-tools validate dist/solidcraft-airfoil/plugin.wasm
+          python3 -c 'import json,os,sys; m=json.load(open("dist/solidcraft-airfoil/plugin.json")); assert m["version"]==os.environ["VERSION"], m["version"]'
+
       - name: Package
         run: |
           mkdir -p out
           (cd dist && zip -r "../out/solidcraft-airfoil-${VERSION}.zip" solidcraft-airfoil)
           (cd out && sha256sum "solidcraft-airfoil-${VERSION}.zip" > "solidcraft-airfoil-${VERSION}.zip.sha256")
+
+      - name: Commit the version bump
+        if: env.BUMP == 'yes'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock plugin.json README.md
+          git commit -m "Release $VERSION"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          # Works for a pushed tag and for a release created on GitHub (which makes the tag):
-          # attach the zip to the release if it is already there, otherwise create it.
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" out/* --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # A release made on GitHub (which also pushed the tag): attach the files to it.
+            gh release upload "$TAG" out/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" out/* --title "Airfoils & Wings $VERSION" \
-              --notes "Airfoil and wing designer plugin for SolidCraft. Install the zip from Preferences > Plugins > Install plugin…, or unzip it into your SolidCraft plugins folder; see the README."
+            notes="${NOTES:-Airfoil and wing designer plugin for SolidCraft.}
+
+          Install: in SolidCraft, **Preferences > Plugins > Install plugin…** and pick the zip, or unzip it into your SolidCraft plugins folder. See the README."
+            args=(--title "Airfoils & Wings $VERSION" --notes "$notes" --generate-notes)
+            # From the Actions tab the tag does not exist yet: create it on the commit just built.
+            [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && args+=(--target "$(git rev-parse HEAD)")
+            [ "$PRERELEASE" = "true" ] && args+=(--prerelease)
+            gh release create "$TAG" out/* "${args[@]}"
           fi
+          echo "### Released $TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
