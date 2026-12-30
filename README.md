@@ -346,11 +346,14 @@ start it.
 - **Release notes**: optional text above the list of merged pull requests that GitHub adds.
 - **Pre-release**: marks the release as a pre-release.
 
-The run refuses a version that is already tagged. Nothing is committed, tagged or published
-unless the tests and the build pass.
+The run refuses a version that is already released. Nothing is committed, tagged or published
+unless the tests and the build pass. The run then tags the commit it built; if that tag was
+pushed at another commit in the meantime, it stops without publishing anything. If a run tagged
+but failed to publish, run it again with the version empty.
 
 **With a tag**: push a tag such as `v0.3.0`, or publish a release with a new tag on GitHub. The
-version in `Cargo.toml` and in `plugin.json` must match the tag.
+version in `Cargo.toml` and in `plugin.json` must match the tag, and the tag must still point at
+the commit that was built when the release is published.
 
 ## License
 
