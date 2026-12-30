@@ -5,11 +5,14 @@ name: release
 # - From the Actions tab: choose "release", then "Run workflow". Leave the version empty to
 #   release the version already in Cargo.toml and plugin.json, or type a new one (for example
 #   0.3.1) to bump both files, and the README download link, in a commit on the branch first.
-#   The run tests and builds the plugin, then creates the tag and the release with the zip.
+#   The run tests and builds the plugin, then tags the commit it built and creates the release
+#   with the zip. If the tag appears at another commit meanwhile, nothing is published. If a
+#   run tagged but failed to publish, run it again with the version empty.
 # - By pushing a tag (`git tag v0.3.0 && git push origin v0.3.0`) or publishing a release on
 #   GitHub: the tag has to match the version in the files; the zip is attached to the release.
 #
-# Nothing is committed, tagged or published unless the tests and the build pass.
+# Nothing is committed, tagged or published unless the tests and the build pass, and nothing is
+# published unless the tag points at the commit that was built (.github/scripts/tag-at-commit.sh).
 
 on:
   push:
@@ -45,6 +48,7 @@ jobs:
       - name: Work out the version
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           cargo_ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           json_ver=$(python3 -c 'import json;print(json.load(open("plugin.json"))["version"])')
@@ -62,7 +66,14 @@ jobs:
             fi
             git fetch --tags --quiet
             if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null; then
-              echo "::error::Tag v$ver already exists. Type a new version to bump to."; exit 1
+              # Left by a run that tagged but failed to publish: release it again, unchanged.
+              if gh release view "v$ver" >/dev/null 2>&1; then
+                echo "::error::v$ver is already released. Type a new version to bump to."; exit 1
+              fi
+              if [ "$ver" != "$cargo_ver" ] || [ "$(git rev-parse "v$ver^{commit}")" != "$(git rev-parse HEAD)" ]; then
+                echo "::error::Tag v$ver already exists at another commit. Type a new version to bump to."; exit 1
+              fi
+              echo "::notice::Tag v$ver exists without a release; publishing it."
             fi
             echo "BUMP=$([ "$ver" != "$cargo_ver" ] && echo yes || echo no)" >> "$GITHUB_ENV"
           else
@@ -109,6 +120,7 @@ jobs:
 
       # Also brings Cargo.lock up to date with a bumped version.
       - run: cargo test
+      - run: tests/tag_check_test.sh
       - run: ./build.sh
       - name: Check the package
         run: |
@@ -130,12 +142,25 @@ jobs:
           git commit -m "Release $VERSION"
           git push origin "HEAD:$GITHUB_REF_NAME"
 
+      # The tag was checked before the build, but it can be pushed by hand while the build runs.
+      # From here on, the tag has to point at the commit that was just built and packaged.
+      - name: Tag the built commit
+        run: |
+          echo "BUILT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            .github/scripts/tag-at-commit.sh pin "$TAG" HEAD
+          else
+            .github/scripts/tag-at-commit.sh check "$TAG" HEAD
+          fi
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: ${{ inputs.notes }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
+          # Check again just before anything is uploaded.
+          .github/scripts/tag-at-commit.sh check "$TAG" "$BUILT"
           if gh release view "$TAG" >/dev/null 2>&1; then
             # A release made on GitHub (which also pushed the tag): attach the files to it.
             gh release upload "$TAG" out/* --clobber
@@ -143,9 +168,8 @@ jobs:
             notes="${NOTES:-Airfoil and wing designer plugin for SolidCraft.}
 
           Install: in SolidCraft, **Preferences > Plugins > Install plugin…** and pick the zip, or unzip it into your SolidCraft plugins folder. See the README."
-            args=(--title "Airfoils & Wings $VERSION" --notes "$notes" --generate-notes)
-            # From the Actions tab the tag does not exist yet: create it on the commit just built.
-            [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && args+=(--target "$(git rev-parse HEAD)")
+            # --verify-tag: use the tag checked above, never let gh create one somewhere else.
+            args=(--title "Airfoils & Wings $VERSION" --notes "$notes" --generate-notes --verify-tag)
             [ "$PRERELEASE" = "true" ] && args+=(--prerelease)
             gh release create "$TAG" out/* "${args[@]}"
           fi
